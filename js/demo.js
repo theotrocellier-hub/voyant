@@ -1,0 +1,190 @@
+// Boîtier ELM327 simulé, branché sur une Clio 4 fictive (essence, CAN 11 bits 500 kbit/s) qui a quelques pannes.
+// Sert au « mode démo » et aux essais sans voiture. Répond comme un vrai boîtier réglé en ATE0 ATS0 ATH0.
+// Calculateurs simulés : moteur (7DF / 7E0), boîtier habitacle T4 (745 → 765) et compteur (743 → 763),
+// avec les mêmes enregistrements de réglages que les vrais (voir options.js).
+
+const hex = (n, l = 2) => Math.round(n).toString(16).toUpperCase().padStart(l, '0');
+const ascii = s => [...s].map(c => hex(c.charCodeAt(0))).join('');
+const enc = c => { // 'P0301' → '0301'
+  const s = 'PCBU'.indexOf(c[0]);
+  return hex((s << 6) | (parseInt(c[1], 16) << 4) | parseInt(c[2], 16)) + c.slice(3);
+};
+// réponse longue en trames multiples CAN, comme un vrai boîtier : « 014 », « 0: … », « 1: … »
+const multi = h => {
+  const n = h.length / 2;
+  if (n <= 7) return h;
+  const lignes = [hex(n, 3), '0:' + h.slice(0, 12)];
+  for (let i = 12, k = 1; i < h.length; i += 14, k++) lignes.push((k % 16).toString(16).toUpperCase() + ':' + h.slice(i, i + 14).padEnd(14, '0'));
+  return lignes.join('\r');
+};
+
+export class TransportDemo {
+  constructor(){
+    this.onData = () => {}; this.onClose = () => {}; this.nom = 'Démo (Clio 4 simulée)';
+    this.debut = Date.now(); this.entete = '7DF'; this.session = {};
+    this.v = {
+      memorises: ['P0301', 'P0420'], attente: ['P0171'], permanents: ['P0301'],
+      incomplets: 0x04, // test des vapeurs d'essence pas encore fait
+      kmEfface: 1240, kmVoyant: 87, figee: true,
+    };
+    // enregistrements de réglages (même disposition que les vrais calculateurs)
+    this.uch = { '00AD': 0x00, '1B': 0x80, '39': 0x10, '5E': 0x00, '5B': 0x80 }; // Stop & Start actif, vitres oui, bip oui, essuie non, warnings oui
+    this.clu = { '0121': 0x01, '011B': 0x00, '0134': 0x00, '0140': 0x02 };
+    // défauts des autres calculateurs : ABS (UDS, capteur de roue avant gauche), boîtier habitacle (KWP, mémorisé)
+    this.dtcAbs = [[0x40, 0x35, 0x31, 0x09]];   // C0035, pas de signal, présent et confirmé
+    this.dtcUch = [[0x92, 0x01, 0x00]];         // B1201, mémorisé
+    // moteur : 'tourne' (ralenti), 'arret' (contact mis), 'demarrage' (démarreur en cours)
+    this.moteur = 'tourne'; this.conso = false; this.tDemarrage = 0;
+  }
+  // imite le geste du conducteur pendant le test batterie (mode démo seulement)
+  simuler(ev){
+    if (ev === 'arret'){ this.moteur = 'arret'; this.conso = false; }
+    if (ev === 'demarrage'){ this.moteur = 'demarrage'; this.tDemarrage = Date.now(); }
+    if (ev === 'conso') this.conso = true;
+  }
+  etatMoteur(){
+    if (this.moteur === 'demarrage' && Date.now() - this.tDemarrage > 1300) this.moteur = 'tourne';
+    return this.moteur;
+  }
+  tension(){
+    const b = (Math.random() - 0.5) * 0.06, m = this.etatMoteur();
+    if (m === 'arret') return 12.46 + b;
+    if (m === 'demarrage'){ const dt = Date.now() - this.tDemarrage; return (dt < 150 ? 11.2 : dt < 1100 ? 10.15 + b * 3 : 12.9) ; }
+    return (this.conso ? 13.85 : 14.15) + b;
+  }
+  async ouvrir(){ await new Promise(r => setTimeout(r, 500)); }
+  fermer(){ setTimeout(() => this.onClose(), 0); }
+  async ecrire(txt){
+    const cmd = txt.replace(/[\s\r]/g, '').toUpperCase();
+    const rep = this.repondre(cmd);
+    setTimeout(() => this.onData(rep + '\r\r>'), 30 + Math.random() * 60);
+  }
+
+  // valeurs du moteur au ralenti, moteur chaud, avec un peu de variation
+  donnee(pid){
+    const t = (Date.now() - this.debut) / 1000, bruit = a => (Math.random() - 0.5) * a;
+    const m = this.etatMoteur();
+    const rpm = m === 'arret' ? 0 : m === 'demarrage' ? 220 : 780 + bruit(40) + 25 * Math.sin(t / 2);
+    const D = {
+      0x04: () => hex((22 + bruit(2)) * 2.55), 0x05: () => hex(89 + 40), 0x06: () => hex((2.3 + bruit(3) + 100) * 1.28),
+      0x07: () => hex((12.5 + 100) * 1.28), 0x0B: () => hex(34 + bruit(2)), 0x0C: () => hex(rpm * 4, 4), 0x0D: () => '00',
+      0x0E: () => hex((8 + bruit(2) + 64) * 2), 0x0F: () => hex(24 + 40), 0x10: () => hex((3.1 + bruit(0.2)) * 100, 4),
+      0x11: () => hex(14 * 2.55), 0x1C: () => '06', 0x1F: () => hex(t, 4), 0x21: () => hex(this.v.kmVoyant, 4),
+      0x2F: () => hex(46 * 2.55), 0x30: () => '0C', 0x31: () => hex(this.v.kmEfface, 4), 0x33: () => hex(101),
+      0x42: () => hex(this.tension() * 1000, 4), 0x46: () => hex(9 + 40), 0x4D: () => hex(95, 4), 0x4E: () => hex(2210, 4),
+      0x5C: () => hex(92 + 40),
+    };
+    return D[pid]?.();
+  }
+  supportes(base){
+    let bits = 0;
+    for (let i = 1; i <= 32; i++){
+      const pid = base + i;
+      const present = pid === 0x01 || pid === 0x03 || (i === 32 ? base < 0x40 : this.donnee(pid) !== undefined);
+      if (present) bits |= 1 << (32 - i);
+    }
+    return hex(bits >>> 0, 8);
+  }
+  liste(prefixe, codes){ return multi(prefixe + hex(codes.length) + codes.map(enc).join('')); }
+
+  repondre(c){
+    if (c === 'ATZ' || c === 'ATI') return '\r\rELM327 v1.5';
+    if (c === 'ATRV') return this.tension().toFixed(1) + 'V';
+    if (c === 'ATDPN') return 'A6';
+    if (c.startsWith('ATSH')){ this.entete = c.slice(4); return 'OK'; }
+    if (c === 'ATD'){ this.entete = '7DF'; return 'OK'; }
+    if (c.startsWith('AT')) return 'OK';
+    if (this.entete === '745') return this.habitacle(c);
+    if (this.entete === '743') return this.compteur(c);
+    if (this.entete === '7E0' && /^(10|22|2E|3E)/.test(c)) return this.moteurUds(c);
+    if (this.entete === '740') return this.abs(c);
+    if (this.entete === '7E1' || this.entete === '752' || this.entete === '742' || this.entete === '744')
+      return c === '1902FF' ? '5902FF' : c.startsWith('14') ? '54' : '7F' + c.slice(0, 2) + '11'; // boîte, airbag, direction, clim : sans défaut
+    if (this.entete !== '7DF' && this.entete !== '7E0') return 'NO DATA';
+    return this.obd(c);
+  }
+
+  // diagnostic OBD standard (calculateur moteur)
+  obd(c){
+    const v = this.v;
+    if (c === '0100') return (this.cherche ? '' : (this.cherche = true, 'SEARCHING...\r')) + '4100' + this.supportes(0);
+    if (/^01(20|40)$/.test(c)) return '41' + c.slice(2) + this.supportes(parseInt(c.slice(2), 16));
+    if (c === '0101') return '4101' + hex((v.memorises.length ? 0x80 : 0) | v.memorises.length) + '07' + '65' + hex(v.incomplets);
+    if (/^01[0-9A-F]{2}$/.test(c)){ const d = this.donnee(parseInt(c.slice(2), 16)); return d ? '41' + c.slice(2) + d : 'NO DATA'; }
+    if (c === '03') return this.liste('43', v.memorises);
+    if (c === '07') return this.liste('47', v.attente);
+    if (c === '0A') return this.liste('4A', v.permanents);
+    if (c === '04'){
+      v.memorises = []; v.attente = []; v.incomplets = 0x65; v.kmEfface = 0; v.kmVoyant = 0; v.figee = false;
+      return '44';
+    }
+    if (c === '0902') return multi('490201' + ascii('VF15RRL0H49123456'));
+    if (/^02[0-9A-F]{2}00$/.test(c)){
+      if (!v.figee) return 'NO DATA';
+      const pid = parseInt(c.slice(2, 4), 16);
+      const F = { 0x02: enc('P0301'), 0x05: hex(92 + 40), 0x0C: hex(2450 * 4, 4), 0x0D: hex(64), 0x04: hex(38 * 2.55),
+        0x11: hex(21 * 2.55), 0x0B: hex(55), 0x0F: hex(28 + 40), 0x10: hex(12.4 * 100, 4), 0x06: hex((4.7 + 100) * 1.28), 0x07: hex((12.5 + 100) * 1.28) };
+      return F[pid] ? '42' + c.slice(2, 4) + '00' + F[pid] : 'NO DATA';
+    }
+    return 'NO DATA';
+  }
+
+  sessionUds(cle, c){
+    if (c === '10C0' || c === '1003'){ this.session[cle] = c.slice(2); return '50' + c.slice(2) + (c === '1003' ? '003201F4' : ''); }
+    if (c === '1081' || c === '1001'){ this.session[cle] = null; return '50' + c.slice(2); }
+    if (c.startsWith('3E')) return '7E' + c.slice(2, 4);
+    return null;
+  }
+
+  // ABS / ESP (UDS)
+  abs(c){
+    if (c === '1902FF') return multi('5902FF' + this.dtcAbs.map(d => d.map(o => hex(o)).join('')).join(''));
+    if (c === '14FFFFFF'){ // le capteur est vraiment abîmé : le défaut revient quelques secondes après l'effacement
+      const avant = this.dtcAbs; this.dtcAbs = [];
+      if (avant.length) setTimeout(() => { this.dtcAbs = avant; }, 3000);
+      return '54';
+    }
+    return '7F' + c.slice(0, 2) + '11';
+  }
+
+  // boîtier habitacle T4 (Visteon, diag 12, logiciel 0016)
+  habitacle(c){
+    if (c === '1902FF') return '7F1911';
+    if (c === '1802FF00') return '7F1811';
+    if (c === '17FF00') return multi('57' + hex(this.dtcUch.length) + this.dtcUch.map(d => d.map(o => hex(o)).join('')).join(''));
+    if (c === '14FF00'){ this.dtcUch = []; return '54FF00'; }
+    const s = this.sessionUds('uch', c); if (s) return s;
+    if (!this.session.uch) return '7F' + c.slice(0, 2) + '7F';
+    if (c === '2180') return multi('6180' + '8200FF3A12' + hex(12) + ascii('021') + '0102030405' + '0016' + '0001');
+    if (c === '2200AD') return '6200AD' + hex(this.uch['00AD']);
+    if (/^2E00AD[0-9A-F]{2}$/.test(c)){ this.uch['00AD'] = parseInt(c.slice(6), 16); return '6E00AD'; }
+    const lire = c.match(/^21(1B|39|5E|5B)$/);
+    if (lire) return '61' + lire[1] + hex(this.uch[lire[1]]) + '00';
+    const ecr = c.match(/^3B(44|14|58|2C)(80|00)$/);
+    if (ecr){
+      const rec = { 44: ['1B', 0x80], 14: ['39', 0x10], 58: ['5E', 0x80], '2C': ['5B', 0x80] }[ecr[1]];
+      this.uch[rec[0]] = ecr[2] === '80' ? this.uch[rec[0]] | rec[1] : this.uch[rec[0]] & ~rec[1];
+      return '7B' + ecr[1];
+    }
+    return '7F' + c.slice(0, 2) + '12';
+  }
+
+  // compteur (GK5, diag 16, logiciel 0062)
+  compteur(c){
+    if (c === '1902FF') return '5902FF';
+    const s = this.sessionUds('clu', c); if (s) return s;
+    if (!this.session.clu) return '7F' + c.slice(0, 2) + '7F';
+    if (c === '2180') return multi('6180' + '8200A41B07' + hex(16) + ascii('GK5') + '0A0B0C0D0E' + '0062' + '0003');
+    const lire = c.match(/^22(0121|011B|0134|0140)$/);
+    if (lire) return '62' + lire[1] + hex(this.clu[lire[1]]);
+    const ecr = c.match(/^2E(0121|011B|0134|0140)([0-9A-F]{2})$/);
+    if (ecr){ this.clu[ecr[1]] = parseInt(ecr[2], 16); return '6E' + ecr[1]; }
+    return '7F' + c.slice(0, 2) + '31';
+  }
+
+  // calculateur moteur EMS d'une Clio 4 : pas de réglage Stop & Start 29F5 (il est dans le boîtier habitacle)
+  moteurUds(c){
+    const s = this.sessionUds('moteur', c); if (s) return s;
+    return '7F' + c.slice(0, 2) + '31';
+  }
+}
