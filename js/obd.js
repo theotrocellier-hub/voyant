@@ -1,6 +1,8 @@
 // Dialogue avec un boîtier ELM327 Bluetooth LE (Vgate iCar Pro et compatibles) et lecture OBD-II :
 // identification (service 09), état et tests antipollution (01 01), codes défaut mémorisés / en attente / permanents
-// (03, 07, 0A), conditions au moment du défaut (02), effacement (04) et données en direct (01).
+// (03, 07, 0A), conditions au moment du défaut (02), ratés par cylindre (06), effacement (04) et données en direct (01).
+// Tous les protocoles OBD (CAN 11/29 bits, KWP, ISO 9141, J1850) passent par la détection automatique du boîtier.
+// Voitures récentes « OBD sur UDS » (SAE J1979-2) : mêmes valeurs demandées par 22 F4xx, défauts lus en UDS (19 02).
 
 export const pause = ms => new Promise(r => setTimeout(r, ms));
 const hex2 = n => n.toString(16).toUpperCase().padStart(2, '0');
@@ -195,9 +197,19 @@ export const PIDS = {
   0x49: { nom: 'Pédale d\'accélérateur', u: '%', d: 0, f: pct },
   0x4D: { nom: 'Temps de marche voyant allumé', u: 'min', d: 0, f: AB },
   0x4E: { nom: 'Temps depuis l\'effacement des codes', u: 'min', d: 0, f: AB },
+  0x52: { nom: 'Part d\'éthanol dans l\'essence', u: '%', d: 0, f: pct },
+  0x5B: { nom: 'Batterie hybride : durée de vie restante', u: '%', d: 0, f: pct },
   0x5C: { nom: 'Température de l\'huile', u: '°C', d: 0, f: b => b[0] - 40, repere: [-40, 130] },
   0x5E: { nom: 'Consommation instantanée', u: 'L/h', d: 1, f: b => AB(b) / 20 },
+  // octet A : capteurs présents ; puis 2 octets par capteur (on affiche le capteur 1)
+  0x78: { nom: 'Température d\'échappement', u: '°C', d: 0, f: b => b[0] & 1 ? AB(b.slice(1)) / 10 - 40 : NaN },
+  0xA6: { nom: 'Kilométrage', u: 'km', d: 0, f: b => (b[0] * 16777216 + b[1] * 65536 + b[2] * 256 + b[3]) / 10 },
 };
+// type d'énergie (PID 51)
+const ENERGIES = { 1: 'Essence', 2: 'Méthanol', 3: 'Éthanol', 4: 'Diesel', 5: 'GPL', 6: 'GNV', 7: 'Propane', 8: 'Électrique',
+  9: 'Bicarburation (essence)', 10: 'Bicarburation (méthanol)', 11: 'Bicarburation (éthanol)', 12: 'Bicarburation (GPL)', 13: 'Bicarburation (GNV)',
+  14: 'Bicarburation (propane)', 15: 'Bicarburation (électrique)', 16: 'Bicarburation (électrique et thermique)', 17: 'Hybride essence',
+  18: 'Hybride éthanol', 19: 'Hybride diesel', 20: 'Hybride électrique', 21: 'Hybride', 22: 'Hybride (récupération d\'énergie)', 23: 'Bicarburation (diesel)' };
 export function valeurPid(pid, octets){
   const p = PIDS[pid];
   if (!p || !octets.length) return null;
@@ -209,7 +221,7 @@ export function valeurPid(pid, octets){
 
 // tests antipollution (« moniteurs ») de 01 01, octets C et D selon le type d'allumage
 const MONITEURS_ESSENCE = ['Catalyseur', 'Catalyseur chauffé', 'Récupération des vapeurs d\'essence', 'Air secondaire',
-  'Climatisation', 'Sondes lambda', 'Chauffage des sondes lambda', 'Recirculation des gaz (EGR / VVT)'];
+  'Filtre à particules essence', 'Sondes lambda', 'Chauffage des sondes lambda', 'Recirculation des gaz (EGR / VVT)'];
 const MONITEURS_DIESEL = ['Catalyseur NMHC', 'Traitement des NOx (SCR)', null, 'Pression de suralimentation', null,
   'Capteurs de gaz d\'échappement', 'Filtre à particules', 'Recirculation des gaz (EGR / VVT)'];
 
@@ -217,10 +229,13 @@ const PROTOCOLES = { 1: 'SAE J1850 PWM', 2: 'SAE J1850 VPW', 3: 'ISO 9141-2', 4:
   6: 'CAN 11 bits 500 kbit/s', 7: 'CAN 29 bits 500 kbit/s', 8: 'CAN 11 bits 250 kbit/s', 9: 'CAN 29 bits 250 kbit/s', A: 'SAE J1939' };
 
 export class ErreurVoiture extends Error {}
+const VIN_OK = /^[A-HJ-NPR-Z0-9]{17}$/;
+const vinDe = octets => { const t = String.fromCharCode(...octets.filter(o => o >= 0x30 && o <= 0x5A)); return t.length >= 17 ? t.slice(-17) : ''; };
 
 // ---------- la voiture ----------
 export class Voiture {
-  constructor(elm){ this.elm = elm; this.can = true; this.pids = new Set(); this.protocole = ''; }
+  // uds : false (OBD classique), 'obd' (OBD sur UDS, SAE J1979-2) ou 'moteur' (seul le calculateur moteur répond, en UDS)
+  constructor(elm){ this.elm = elm; this.can = true; this.pids = new Set(); this.protocole = ''; this.uds = false; }
 
   // prépare le boîtier puis établit le dialogue avec la voiture
   async connecter(etape = () => {}){
@@ -236,9 +251,11 @@ export class Voiture {
       msgs = decouper(rep).filter(m => m[0] === 0x41 && m[1] === 0x00);
     }
     if (!msgs.length){
+      if (await this.essayerUds(etape)) return;
       const brut = rep.replace(/\s+/g, '').toUpperCase();
       throw new ErreurVoiture(/UNABLETOCONNECT|NODATA|BUSINIT|TIMEOUT|ERROR/.test(brut)
-        ? 'La voiture ne répond pas. Mets le contact (ou démarre le moteur), vérifie que le boîtier est bien enfoncé dans la prise, puis réessaie.'
+        ? 'La voiture ne répond pas. Mets le contact (ou démarre le moteur), vérifie que le boîtier est bien enfoncé dans la prise, puis réessaie. '
+          + 'Moto : il faut un câble adaptateur pour sa prise. Camion ou car (prise ronde à 9 broches) : pas pris en charge.'
         : 'Réponse inattendue de la voiture : ' + rep.trim().slice(0, 60));
     }
     const dpn = (await this.elm.envoyer('ATDPN', 2000)).replace(/[^0-9A-F]/gi, '').toUpperCase();
@@ -248,14 +265,56 @@ export class Voiture {
     await this.lirePidsSupportes(msgs);
   }
 
+  // pas de réponse à 01 00 : voiture récente « OBD sur UDS » (SAE J1979-2), ou calculateur moteur qui ne parle qu'UDS
+  // (certaines électriques et hybrides). Lecture seule : rien n'est modifié.
+  async essayerUds(etape){
+    etape('Recherche des normes récentes');
+    for (const p of ['6', '8']){
+      await this.elm.envoyer('ATSP' + p, 1500);
+      this.protocole = p;
+      const ms = await this.service01(0x00, 3000, 'obd');
+      if (ms.length){ this.uds = 'obd'; break; }
+    }
+    if (!this.uds){
+      this.protocole = '6';
+      await this.elm.envoyer('ATSP6', 1500);
+      await this.adresser('7E0', '7E8');
+      const r = await this.demander('3E00', 2000) || await this.demander('1003', 2000);
+      await this.retablir();
+      if (!r) return false;
+      this.uds = 'moteur';
+    }
+    this.can = true;
+    this.nomProtocole = PROTOCOLES[this.protocole] + (this.uds === 'obd' ? ' · OBD sur UDS (J1979-2)' : ' · UDS');
+    if (this.uds === 'obd') await this.lirePidsSupportes(await this.service01(0x00, 3000));
+    return true;
+  }
+
+  // service 01 (ou son équivalent 22 F4xx en OBD sur UDS) → messages au format [0x41, pid, données…]
+  async service01(pid, delai = 2500, mode = this.uds){
+    if (mode === 'moteur') return [];
+    if (mode === 'obd'){
+      return decouper(await this.elm.envoyer('22F4' + hex2(pid), delai))
+        .filter(m => m[0] === 0x62 && m[1] === 0xF4 && m[2] === pid).map(m => [0x41, pid, ...m.slice(3)]);
+    }
+    return decouper(await this.elm.envoyer('01' + hex2(pid), delai)).filter(m => m[0] === 0x41 && m[1] === pid);
+  }
+
   async lirePidsSupportes(premiers){
     const ajouter = (base, m) => { for (let i = 0; i < 32; i++) if (m[2 + (i >> 3)] & (0x80 >> (i & 7))) this.pids.add(base + i + 1); };
-    premiers.forEach(m => ajouter(0, m));
-    for (let base = 0x20; base <= 0xC0 && this.pids.has(base); base += 0x20){
-      const ms = decouper(await this.elm.envoyer('01' + hex2(base), 4000)).filter(m => m[0] === 0x41 && m[1] === base && m.length >= 6);
+    premiers.filter(m => m.length >= 6).forEach(m => ajouter(0, m));
+    for (let base = 0x20; base <= 0xE0 && this.pids.has(base); base += 0x20){
+      const ms = (await this.service01(base, 4000)).filter(m => m.length >= 6);
       if (!ms.length) break;
       ms.forEach(m => ajouter(base, m));
     }
+  }
+
+  // type d'énergie (essence, diesel, hybride, électrique…), si la voiture le donne
+  async energie(){
+    if (!this.pids.has(0x51)) return '';
+    const m = (await this.service01(0x51))[0];
+    return m ? ENERGIES[m[2]] || '' : '';
   }
 
   async tension(){
@@ -264,35 +323,85 @@ export class Voiture {
   }
 
   async vin(){
-    const ms = decouper(await this.elm.envoyer('0902', 5000)).filter(m => m[0] === 0x49 && m[1] === 0x02);
-    if (!ms.length) return '';
-    let octets;
-    if (ms.length === 1) octets = ms[0].slice(3);               // CAN : un seul message réassemblé
-    else octets = ms.sort((a, b) => a[2] - b[2]).flatMap(m => m.slice(3)); // anciens protocoles : 5 lignes numérotées
-    const txt = String.fromCharCode(...octets.filter(o => o >= 0x30 && o <= 0x5A));
-    return txt.length >= 17 ? txt.slice(-17) : '';
+    if (this.uds) return this.vinUds();
+    const lire = async () => {
+      const ms = decouper(await this.elm.envoyer('0902', 5000)).filter(m => m[0] === 0x49 && m[1] === 0x02);
+      if (!ms.length) return '';
+      if (ms.length === 1) return vinDe(ms[0].slice(3));                    // CAN : un seul message réassemblé
+      const lignes = ms.filter(m => m.length <= 7);                         // anciens protocoles : 5 lignes numérotées
+      if (lignes.length === ms.length) return vinDe(lignes.sort((a, b) => a[2] - b[2]).flatMap(m => m.slice(3)));
+      return ms.map(m => vinDe(m.slice(3))).find(v => VIN_OK.test(v)) || '';  // plusieurs calculateurs ont répondu
+    };
+    let vin = await lire();
+    // deux calculateurs qui répondent en même temps peuvent mélanger leurs trames : on redemande au seul moteur
+    if (!VIN_OK.test(vin) && /^[68]$/.test(this.protocole)){
+      try { await this.adresser('7E0', '7E8'); vin = await lire() || vin; } finally { await this.retablir(); }
+    }
+    return VIN_OK.test(vin) ? vin : '';
+  }
+  async vinUds(){
+    let vin = '';
+    const m = decouper(await this.elm.envoyer('22F802', 3000)).find(x => x[0] === 0x62 && x[1] === 0xF8 && x[2] === 0x02);
+    if (m) vin = vinDe(m.slice(3));
+    if (!VIN_OK.test(vin)){ // identifiant VIN de la norme UDS, demandé au calculateur moteur
+      try {
+        await this.adresser('7E0', '7E8');
+        const r = await this.demander('22F190', 3000);
+        if (r?.ok && r.ok[1] === 0xF1 && r.ok[2] === 0x90) vin = vinDe(r.ok.slice(3));
+      } finally { await this.retablir(); }
+    }
+    return VIN_OK.test(vin) ? vin : '';
   }
 
   // valeur d'un capteur en direct (service 01)
   async valeur(pid){
     if (!PIDS[pid]) return null;
-    const ms = decouper(await this.elm.envoyer('01' + hex2(pid), 2500)).filter(m => m[0] === 0x41 && m[1] === pid);
+    const ms = await this.service01(pid);
     return ms.length ? valeurPid(pid, ms[0].slice(2)) : null;
   }
 
   // voyant, nombre de codes et tests antipollution (01 01)
+  // Plusieurs calculateurs peuvent répondre (moteur, boîte automatique, système hybride) : on fusionne.
+  // Un test est « fait » seulement si tous les calculateurs qui le pratiquent l'ont fait.
   async etat(){
-    const ms = decouper(await this.elm.envoyer('0101', 4000)).filter(m => m[0] === 0x41 && m[1] === 0x01 && m.length >= 6);
+    const ms = (await this.service01(0x01, 4000)).filter(m => m.length >= 6);
     if (!ms.length) return null;
-    const m = ms[0], B = m[3], C = m[4], D = m[5], diesel = !!(B & 0x08);
-    const moniteurs = [];
-    [['Ratés d\'allumage', 0], ['Système d\'alimentation', 1], ['Composants', 2]].forEach(([nom, bit]) => {
-      if (B & (1 << bit)) moniteurs.push({ nom, pret: !(B & (1 << (bit + 4))), continu: true });
-    });
-    (diesel ? MONITEURS_DIESEL : MONITEURS_ESSENCE).forEach((nom, bit) => {
-      if (nom && (C & (1 << bit))) moniteurs.push({ nom, pret: !(D & (1 << bit)) });
-    });
-    return { voyant: ms.some(x => x[2] & 0x80), nb: ms.reduce((n, x) => n + (x[2] & 0x7F), 0), diesel, moniteurs };
+    const diesel = ms.some(m => m[3] & 0x08), tests = new Map();
+    const noter = (nom, pret, continu = false) => {
+      const t = tests.get(nom);
+      if (t) t.pret = t.pret && pret; else tests.set(nom, { nom, pret, ...(continu ? { continu } : {}) });
+    };
+    for (const m of ms){
+      const B = m[3], C = m[4], D = m[5];
+      [['Ratés d\'allumage', 0], ['Système d\'alimentation', 1], ['Composants', 2]].forEach(([nom, bit]) => {
+        if (B & (1 << bit)) noter(nom, !(B & (1 << (bit + 4))), true);
+      });
+      (B & 0x08 ? MONITEURS_DIESEL : MONITEURS_ESSENCE).forEach((nom, bit) => { if (nom && (C & (1 << bit))) noter(nom, !(D & (1 << bit))); });
+    }
+    return { voyant: ms.some(x => x[2] & 0x80), nb: ms.reduce((n, x) => n + (x[2] & 0x7F), 0), diesel, moniteurs: [...tests.values()] };
+  }
+
+  // compteurs de ratés d'allumage par cylindre (service 06, CAN) : moyenne des 10 derniers trajets et trajet en cours
+  // Réponse : 46 puis blocs de 9 octets (OBDMID, TID, unité, valeur ×2, minimum ×2, maximum ×2). MID A2 = cylindre 1.
+  async ratesCylindres(){
+    if (!this.can || this.uds) return null;
+    const sup = decouper(await this.elm.envoyer('06A0', 3000)).find(m => m[0] === 0x46 && m[1] === 0xA0 && m.length >= 6);
+    if (!sup) return null;
+    const cylindres = [];
+    for (let mid = 0xA2; mid <= 0xAD; mid++){
+      const i = mid - 0xA1;
+      if (!(sup[2 + (i >> 3)] & (0x80 >> (i & 7)))) continue;
+      const m = decouper(await this.elm.envoyer('06' + hex2(mid), 3000)).find(x => x[0] === 0x46 && x[1] === mid);
+      if (!m) continue;
+      const d = m.slice(1), c = { n: mid - 0xA1, moyenne: null, trajet: null };
+      for (let j = 0; j + 9 <= d.length; j += 9){
+        if (d[j] !== mid) continue;
+        if (d[j + 1] === 0x0B) c.moyenne = d[j + 3] * 256 + d[j + 4];
+        if (d[j + 1] === 0x0C) c.trajet = d[j + 3] * 256 + d[j + 4];
+      }
+      if (c.moyenne != null || c.trajet != null) cylindres.push(c);
+    }
+    return cylindres.length ? cylindres : null;
   }
 
   // codes défaut : '03' mémorisés, '07' en attente, '0A' permanents
@@ -308,6 +417,7 @@ export class Voiture {
 
   // conditions enregistrées au moment du défaut (service 02, image n°0)
   async conditions(){
+    if (this.uds) return null;
     const lire = async pid => decouper(await this.elm.envoyer('02' + hex2(pid) + '00', 3000)).find(m => m[0] === 0x42 && m[1] === pid) || null;
     const d = await lire(0x02);
     const code = d && codeDtc(d[3], d[4]);
@@ -324,6 +434,10 @@ export class Voiture {
 
   // efface les codes et remet à zéro les tests antipollution (service 04)
   async effacer(){
+    if (this.uds){ // UDS : effacement de tous les défauts du calculateur moteur
+      try { await this.adresser('7E0', '7E8'); return !!(await this.demander('14FFFFFF', 8000))?.ok; }
+      finally { await this.retablir(); }
+    }
     const r = (await this.elm.envoyer('04', 8000)).replace(/\s+/g, '').toUpperCase();
     return r.includes('44');
   }

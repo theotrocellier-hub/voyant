@@ -73,7 +73,7 @@ export async function cibles(marque){
   return sortie;
 }
 
-function decoder(ok, type){
+export function decoder(ok, type){
   const codes = new Map();
   if (type === 'uds'){
     for (let j = 3; j + 3 < ok.length; j += 4){
@@ -83,7 +83,7 @@ function decoder(ok, type){
       if (st & 0x01) statuts.push('present');
       if (st & 0x08 || (st & 0x80 && !(st & 0x05))) statuts.push('memorise');
       if (st & 0x04 && !(st & 0x08)) statuts.push('attente');
-      codes.set(code + ok[j + 2], { code, type: typePanne(ok[j + 2]), statuts });
+      codes.set(code + ok[j + 2], { code, type: typePanne(ok[j + 2]), statuts, voyant: !!(st & 0x80) });
     }
   } else {
     for (let j = 2; j + 2 < ok.length; j += 3){
@@ -113,6 +113,15 @@ export async function lireCalculateurs(v, marque, progres = () => {}){
     }
   } finally { await v.retablir(); }
   return trouves;
+}
+
+// défauts du calculateur moteur en UDS (voitures « OBD sur UDS » ou électriques) : 19 02 FF sur 7E0 → 7E8
+export async function lireMoteurUds(v){
+  try {
+    await v.adresser('7E0', '7E8');
+    const r = await v.demander('1902FF', 4000);
+    return r?.ok ? decoder(r.ok, 'uds') : null;
+  } finally { await v.retablir(); }
 }
 
 // efface les défauts des calculateurs qui en ont ; renvoie le nombre de calculateurs qui ont accepté

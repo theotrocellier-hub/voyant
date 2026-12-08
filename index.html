@@ -50,6 +50,18 @@
         <button id="btnConnecter" class="bouton principal large" type="button"><svg><use href="#i-bt"/></svg>Connecter</button>
         <button id="btnDemo" class="bouton discret large" type="button">Essayer sans voiture (démo)</button>
         <p id="connexionMsg" class="message" role="status" aria-live="polite"></p>
+        <details class="compat">
+          <summary>Quels véhicules ?</summary>
+          <ul>
+            <li><b>Voitures et utilitaires légers</b> : essence depuis 2001, diesel depuis 2004 en Europe (1996 aux États-Unis), toutes marques et tous protocoles OBD.</li>
+            <li><b>Voitures récentes</b> qui suivent la nouvelle norme « OBD sur UDS » : défauts et valeurs lus quand même.</li>
+            <li><b>Hybrides</b> : comme une voiture thermique, avec l'usure de la batterie hybride quand la voiture la donne.</li>
+            <li><b>Électriques</b> : selon la marque. Beaucoup ne répondent qu'à leurs outils maison ; Voyant lit alors ce qui est lisible.</li>
+            <li><b>Autres calculateurs</b> (ABS, airbag, boîte…) : voitures en réseau CAN, en général depuis 2008.</li>
+            <li><b>Motos récentes</b> (Euro 5) : avec un câble adaptateur pour leur prise de diagnostic.</li>
+            <li><b>Camions et cars</b> (prise ronde à 9 broches) : pas pris en charge, ils utilisent une autre norme (J1939).</li>
+          </ul>
+        </details>
       </div>
 
       <div id="pret" class="carte" hidden>
@@ -60,6 +72,7 @@
 
       <div id="progression" class="carte" hidden aria-live="polite">
         <h2>Diagnostic en cours…</h2>
+        <canvas id="scan3d" class="scan3d" aria-hidden="true"></canvas>
         <ul id="progEtapes" class="prog"></ul>
       </div>
 

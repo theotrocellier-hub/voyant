@@ -1,5 +1,6 @@
 // Boîtier ELM327 simulé, branché sur une Clio 4 fictive (essence, CAN 11 bits 500 kbit/s) qui a quelques pannes.
 // Sert au « mode démo » et aux essais sans voiture. Répond comme un vrai boîtier réglé en ATE0 ATS0 ATH0.
+// Variante { uds: true } : voiture récente « OBD sur UDS » (SAE J1979-2), qui ne répond plus à 01 00 (essais seulement).
 // Calculateurs simulés : moteur (7DF / 7E0), boîtier habitacle T4 (745 → 765) et compteur (743 → 763),
 // avec les mêmes enregistrements de réglages que les vrais (voir options.js).
 
@@ -19,13 +20,15 @@ const multi = h => {
 };
 
 export class TransportDemo {
-  constructor(){
+  constructor({ uds = false } = {}){
+    this.uds = uds; this.dtcUds = [[0x03, 0x01, 0x00, 0x8B], [0x01, 0x71, 0x00, 0x04]]; // P0301 confirmé + voyant, P0171 en attente
     this.onData = () => {}; this.onClose = () => {}; this.nom = 'Démo (Clio 4 simulée)';
     this.debut = Date.now(); this.entete = '7DF'; this.session = {};
     this.v = {
       memorises: ['P0301', 'P0420'], attente: ['P0171'], permanents: ['P0301'],
       incomplets: 0x04, // test des vapeurs d'essence pas encore fait
       kmEfface: 1240, kmVoyant: 87, figee: true,
+      rates: [18, 0, 1, 0], ratesTrajet: [42, 0, 0, 0], // ratés d'allumage par cylindre (service 06) : surtout le n° 1
     };
     // enregistrements de réglages (même disposition que les vrais calculateurs)
     this.uch = { '00AD': 0x00, '1B': 0x80, '39': 0x10, '5E': 0x00, '5B': 0x80 }; // Stop & Start actif, vitres oui, bip oui, essuie non, warnings oui
@@ -72,7 +75,7 @@ export class TransportDemo {
       0x11: () => hex(14 * 2.55), 0x1C: () => '06', 0x1F: () => hex(t, 4), 0x21: () => hex(this.v.kmVoyant, 4),
       0x2F: () => hex(46 * 2.55), 0x30: () => '0C', 0x31: () => hex(this.v.kmEfface, 4), 0x33: () => hex(101),
       0x42: () => hex(this.tension() * 1000, 4), 0x46: () => hex(9 + 40), 0x4D: () => hex(95, 4), 0x4E: () => hex(2210, 4),
-      0x5C: () => hex(92 + 40),
+      0x5C: () => hex(92 + 40), 0x51: () => '01', 0xA6: () => hex(874123, 8),
     };
     return D[pid]?.();
   }
@@ -80,7 +83,7 @@ export class TransportDemo {
     let bits = 0;
     for (let i = 1; i <= 32; i++){
       const pid = base + i;
-      const present = pid === 0x01 || pid === 0x03 || (i === 32 ? base < 0x40 : this.donnee(pid) !== undefined);
+      const present = pid === 0x01 || pid === 0x03 || (i === 32 ? base < 0xA0 : this.donnee(pid) !== undefined);
       if (present) bits |= 1 << (32 - i);
     }
     return hex(bits >>> 0, 8);
@@ -96,7 +99,7 @@ export class TransportDemo {
     if (c.startsWith('AT')) return 'OK';
     if (this.entete === '745') return this.habitacle(c);
     if (this.entete === '743') return this.compteur(c);
-    if (this.entete === '7E0' && /^(10|22|2E|3E)/.test(c)) return this.moteurUds(c);
+    if (this.entete === '7E0' && /^(10|14|19|22|2E|3E)/.test(c)) return this.moteurUds(c);
     if (this.entete === '740') return this.abs(c);
     if (this.entete === '7E1' || this.entete === '752' || this.entete === '742' || this.entete === '744')
       return c === '1902FF' ? '5902FF' : c.startsWith('14') ? '54' : '7F' + c.slice(0, 2) + '11'; // boîte, airbag, direction, clim : sans défaut
@@ -107,15 +110,22 @@ export class TransportDemo {
   // diagnostic OBD standard (calculateur moteur)
   obd(c){
     const v = this.v;
+    if (this.uds) return this.obdUds(c);
     if (c === '0100') return (this.cherche ? '' : (this.cherche = true, 'SEARCHING...\r')) + '4100' + this.supportes(0);
-    if (/^01(20|40)$/.test(c)) return '41' + c.slice(2) + this.supportes(parseInt(c.slice(2), 16));
-    if (c === '0101') return '4101' + hex((v.memorises.length ? 0x80 : 0) | v.memorises.length) + '07' + '65' + hex(v.incomplets);
+    if (/^01(20|40|60|80|A0)$/.test(c)) return '41' + c.slice(2) + this.supportes(parseInt(c.slice(2), 16));
+    // le moteur, puis la boîte automatique (qui ne pratique aucun test antipollution)
+    if (c === '0101') return '4101' + hex((v.memorises.length ? 0x80 : 0) | v.memorises.length) + '07' + '65' + hex(v.incomplets) + '\r410100000000';
+    if (c === '06A0') return '46A0F8000000'; // MID A1 à A5 : ratés général et cylindres 1 à 4
+    if (/^06A[2-5]$/.test(c)){
+      const mid = c.slice(2), n = parseInt(c[3], 16) - 2;
+      return multi('46' + mid + '0B24' + hex(v.rates[n], 4) + '0000FFFF' + mid + '0C24' + hex(v.ratesTrajet[n], 4) + '0000FFFF');
+    }
     if (/^01[0-9A-F]{2}$/.test(c)){ const d = this.donnee(parseInt(c.slice(2), 16)); return d ? '41' + c.slice(2) + d : 'NO DATA'; }
     if (c === '03') return this.liste('43', v.memorises);
     if (c === '07') return this.liste('47', v.attente);
     if (c === '0A') return this.liste('4A', v.permanents);
     if (c === '04'){
-      v.memorises = []; v.attente = []; v.incomplets = 0x65; v.kmEfface = 0; v.kmVoyant = 0; v.figee = false;
+      v.memorises = []; v.attente = []; v.incomplets = 0x65; v.kmEfface = 0; v.kmVoyant = 0; v.figee = false; v.rates = [0, 0, 0, 0]; v.ratesTrajet = [0, 0, 0, 0];
       return '44';
     }
     if (c === '0902') return multi('490201' + ascii('VF15RRL0H49123456'));
@@ -184,7 +194,25 @@ export class TransportDemo {
 
   // calculateur moteur EMS d'une Clio 4 : pas de réglage Stop & Start 29F5 (il est dans le boîtier habitacle)
   moteurUds(c){
+    if (this.uds){
+      if (c === '1902FF') return multi('5902FF' + this.dtcUds.map(d => d.map(o => hex(o)).join('')).join(''));
+      if (c === '14FFFFFF'){ this.dtcUds = []; return '54'; }
+      if (c === '22F190') return multi('62F190' + ascii('VF15RRL0H49123456'));
+    }
     const s = this.sessionUds('moteur', c); if (s) return s;
     return '7F' + c.slice(0, 2) + '31';
+  }
+
+  // voiture « OBD sur UDS » : plus de service 01, les mêmes valeurs par 22 F4xx ; pas de 22 F401 (état par les défauts)
+  obdUds(c){
+    if (/^0[1-9A]/.test(c)) return c === '0100' ? 'SEARCHING...\rUNABLE TO CONNECT' : 'NO DATA';
+    if (c === '22F802') return multi('62F802' + ascii('VF15RRL0H49123456'));
+    const m = c.match(/^22F4([0-9A-F]{2})$/);
+    if (!m) return 'NO DATA';
+    const pid = parseInt(m[1], 16);
+    if (pid % 0x20 === 0 && pid <= 0xA0) return '62F4' + m[1] + this.supportes(pid);
+    if (pid === 0x01) return '7F2231';
+    const d = this.donnee(pid);
+    return d ? '62F4' + m[1] + d : '7F2231';
   }
 }

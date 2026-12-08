@@ -171,7 +171,6 @@ const FAP = { g: 2, e: 'Le filtre à particules retient la suie du diesel et la 
   c: ['Trajets trop courts : le filtre n\'a pas le temps de se nettoyer', 'Filtre colmaté ou plein de cendres', 'Capteur de pression différentielle ou ses petites durites', 'Additif du filtre épuisé (certains modèles)'], k: FAP_K };
 F.P2002 = { ...FAP, t: 'Filtre à particules : efficacité insuffisante' };
 F.P2003 = { ...FAP, t: 'Filtre à particules (rangée 2) : efficacité insuffisante' };
-F.P242F = { ...FAP, t: 'Filtre à particules : trop de cendres' };
 F.P2463 = { ...FAP, t: 'Filtre à particules : trop de suie' };
 F.P2458 = { ...FAP, t: 'Filtre à particules : régénération trop longue' };
 F.P2459 = { ...FAP, t: 'Filtre à particules : régénérations trop fréquentes' };
@@ -209,6 +208,69 @@ Object.entries({ U0001: 'Réseau CAN rapide – défaut de communication', U0073
   U0101: 'Plus de communication avec la boîte de vitesses', U0121: 'Plus de communication avec l\'ABS', U0140: 'Plus de communication avec le boîtier habitacle',
   U0151: 'Plus de communication avec le calculateur d\'airbag', U0155: 'Plus de communication avec le combiné d\'instruments' })
   .forEach(([c, t]) => { F[c] = { ...RESEAU, t, g: c === 'U0100' ? 3 : 2 }; });
+
+// ---------- hybride et électrique ----------
+const HT = 'Ne touche jamais aux câbles orange : c\'est de la haute tension, dangereuse même voiture arrêtée. Seul un garage équipé pour les hybrides et électriques peut intervenir.';
+F.P0A80 = { t: 'Batterie hybride / électrique à remplacer', g: 2,
+  e: 'Le calculateur a mesuré des écarts trop grands entre les éléments de la grande batterie de traction : elle s\'use.',
+  c: ['Batterie de traction usée (âge, kilométrage)', 'Un ou plusieurs modules de la batterie faibles', 'Ventilateur de refroidissement de la batterie encrassé'],
+  k: 'La voiture roule encore, souvent avec moins de puissance et une consommation plus élevée. Fais tester la batterie par un garage spécialisé : un module seul peut parfois être remplacé. ' + HT };
+F.P0A7F = { t: 'Batterie hybride / électrique dégradée', g: 2,
+  e: 'La grande batterie de traction a perdu une partie de sa capacité.',
+  c: ['Usure normale avec l\'âge', 'Batterie souvent trop chaude (refroidissement encrassé)', 'Modules déséquilibrés'],
+  k: 'Fais contrôler l\'état de santé de la batterie par un garage spécialisé. ' + HT };
+F.P0AA6 = { t: 'Défaut d\'isolement de la haute tension', g: 3,
+  e: 'Le calculateur détecte une fuite de courant entre le circuit haute tension et la carrosserie. C\'est un défaut de sécurité.',
+  c: ['Câble haute tension abîmé', 'Humidité dans un connecteur ou dans la batterie', 'Compresseur de climatisation électrique', 'Chauffage électrique de l\'habitacle'],
+  k: 'Ne touche à rien sous le capot ni sous la voiture, et fais vérifier la voiture rapidement par un garage habilité. ' + HT };
+F.P0A94 = { t: 'Convertisseur 12 V (DC/DC) – mauvais fonctionnement', g: 3,
+  e: 'Le convertisseur qui recharge la petite batterie 12 V à partir de la haute tension fonctionne mal : la batterie 12 V risque de se vider en roulant.',
+  c: ['Convertisseur DC/DC défaillant', 'Refroidissement du convertisseur (pompe, liquide)', 'Connecteurs ou fusible'],
+  k: 'La voiture peut s\'arrêter si la batterie 12 V se vide. Fais-la vérifier rapidement. ' + HT };
+F.P0AFA = { t: 'Tension de la batterie hybride / électrique trop basse', g: 2,
+  e: 'La tension de la grande batterie de traction est trop basse.',
+  c: ['Batterie de traction très déchargée', 'Batterie usée', 'Capteur ou câblage de mesure'],
+  k: 'Recharge la voiture si elle est rechargeable. Si le défaut revient, fais tester la batterie. ' + HT };
+F.P0A0F = { t: 'Le moteur n\'a pas pu démarrer', g: 2,
+  e: 'Sur une hybride, le système a demandé au moteur thermique de démarrer et il n\'a pas démarré.',
+  c: ['Panne d\'essence ou pompe à essence', 'Allumage ou injection', 'Capteur de position du vilebrequin ou de l\'arbre à cames'],
+  k: 'Vérifie le niveau d\'essence. Si le réservoir n\'est pas vide, fais vérifier l\'alimentation et l\'allumage.' };
+F.P0D27 = { t: 'Chargeur : tension d\'entrée trop basse', g: 1,
+  e: 'Pendant la recharge, la tension reçue par le chargeur de la voiture était trop basse.',
+  c: ['Prise ou rallonge de mauvaise qualité', 'Borne de recharge défaillante', 'Câble de recharge abîmé'],
+  k: 'Essaie une autre prise ou une autre borne, sans rallonge. Si le défaut revient partout, fais vérifier le chargeur de la voiture.' };
+
+// ---------- diesel : AdBlue (SCR), capteurs NOx, filtre à particules ----------
+const ADBLUE_K = 'Ne laisse pas traîner : quand le système AdBlue est en défaut, la voiture affiche un compte à rebours puis peut refuser de redémarrer. Vérifie d\'abord le niveau d\'AdBlue.';
+F.P20EE = { t: 'Catalyseur SCR (AdBlue) pas assez efficace', g: 2,
+  e: 'Le système à l\'AdBlue ne réduit plus assez les oxydes d\'azote (NOx) à l\'échappement.',
+  c: ['AdBlue de mauvaise qualité ou trop dilué', 'Injecteur d\'AdBlue bouché par des cristaux', 'Capteur NOx défaillant', 'Catalyseur SCR encrassé ou usé'],
+  k: ADBLUE_K };
+F.P20E8 = { t: 'Pression d\'AdBlue trop basse', g: 2,
+  e: 'La pompe n\'arrive pas à mettre l\'AdBlue sous pression.',
+  c: ['Réservoir d\'AdBlue presque vide', 'Pompe ou filtre d\'AdBlue', 'Tuyau gelé, cristallisé ou percé'], k: ADBLUE_K };
+F.P204F = { t: 'Système AdBlue – mauvais fonctionnement', g: 2,
+  e: 'Le calculateur constate que le système d\'injection d\'AdBlue ne fonctionne pas comme prévu.',
+  c: ['Niveau d\'AdBlue bas ou AdBlue de mauvaise qualité', 'Injecteur d\'AdBlue bouché', 'Pompe d\'AdBlue', 'Capteur NOx'], k: ADBLUE_K };
+F.P2047 = { t: 'Injecteur d\'AdBlue – circuit électrique', g: 2,
+  e: 'Le calculateur ne parvient pas à commander l\'injecteur d\'AdBlue.',
+  c: ['Injecteur d\'AdBlue', 'Connecteur oxydé (il est placé près de l\'échappement)', 'Câblage'], k: ADBLUE_K };
+pour(['P20B9', 'P20BD'], { t: 'Réchauffeur d\'AdBlue – circuit électrique', g: 2,
+  e: 'L\'AdBlue gèle vers −11 °C : un réchauffeur le garde liquide. Son circuit électrique est en défaut.',
+  c: ['Réchauffeur du réservoir ou de la pompe d\'AdBlue', 'Connecteur ou câblage', 'Fusible ou relais'], k: ADBLUE_K });
+F.P2BAD = { t: 'Trop d\'oxydes d\'azote (NOx) à l\'échappement', g: 2,
+  e: 'Les rejets de NOx dépassent la limite sans que le calculateur trouve la cause précise.',
+  c: ['AdBlue de mauvaise qualité', 'Injecteur d\'AdBlue', 'Capteur NOx', 'Vanne EGR encrassée', 'Catalyseur SCR'], k: ADBLUE_K };
+pour(['P2200', 'P229F'], { t: 'Capteur NOx – défaut', g: 2,
+  e: 'Le capteur qui mesure les oxydes d\'azote à l\'échappement donne une mesure absente ou incohérente.',
+  c: ['Capteur NOx défaillant (fréquent)', 'Connecteur ou câblage', 'Fuite à l\'échappement près du capteur'], k: ADBLUE_K });
+F.P242F = { t: 'Filtre à particules encrassé par les cendres', g: 2,
+  e: 'Les cendres (résidus d\'huile) ne brûlent pas pendant le nettoyage du filtre : elles s\'accumulent avec les kilomètres.',
+  c: ['Filtre à particules en fin de vie (kilométrage élevé)', 'Moteur qui consomme de l\'huile', 'Huile qui n\'est pas aux normes du constructeur'],
+  k: 'Le filtre doit être nettoyé en atelier ou remplacé. Utilise une huile « low SAPS » conforme au carnet d\'entretien.' };
+F.P244A = { t: 'Filtre à particules : différence de pression trop faible', g: 2,
+  e: 'La pression mesurée avant et après le filtre à particules est presque la même : le filtre est peut-être percé, absent ou le capteur faussé.',
+  c: ['Durite du capteur de pression débranchée ou fendue', 'Capteur de pression du filtre', 'Filtre fissuré'], k: FAP_K };
 
 // ---------- domaines (pour tous les codes) ----------
 const DOMAINES_P = { 0: 'Moteur – air et carburant', 1: 'Moteur – air et carburant', 2: 'Moteur – injection', 3: 'Moteur – allumage',
