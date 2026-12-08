@@ -443,21 +443,25 @@ export class Voiture {
   }
 
   // ----- dialogue direct avec un calculateur (CAN 11 bits) -----
-  async adresser(tx, rx){
-    if (this.adresse === tx + rx) return;
-    for (const c of ['ATSH' + tx, 'ATCRA' + rx, 'ATFCSH' + tx, 'ATFCSD300000', 'ATFCSM1']) await this.elm.envoyer(c, 1500);
-    this.adresse = tx + rx;
+  // ext : adresse étendue (BMW, MINI : 1er octet de chaque trame = adresse du calculateur)
+  async adresser(tx, rx, ext = ''){
+    if (this.adresse === tx + rx + ext) return;
+    const cea = ext ? ['ATCEA' + ext] : this.etendu ? ['ATCEA'] : [];
+    for (const c of ['ATSH' + tx, 'ATCRA' + rx, ...cea, 'ATFCSH' + tx, 'ATFCSD' + ext + '300000', 'ATFCSM1']) await this.elm.envoyer(c, 1500);
+    this.etendu = !!ext; this.adresse = tx + rx + ext;
   }
   // remet le boîtier en mode OBD standard (diagnostic, valeurs en direct)
   async retablir(){
     this.adresse = null;
+    if (this.etendu){ await this.elm.envoyer('ATCEA', 1500); this.etendu = false; }
     await this.elm.envoyer('ATD', 2000);
     for (const c of ['ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATAT1', 'ATSP' + (this.protocole || '0')]) await this.elm.envoyer(c, 1500);
   }
   // requête au calculateur adressé → { ok: octets } | { refus: code } | null (aucune réponse)
   async demander(req, delai = 2500){
     const svc = parseInt(req.slice(0, 2), 16);
-    const ms = decouper(await this.elm.envoyer(req, delai));
+    let ms = decouper(await this.elm.envoyer(req, delai));
+    if (this.etendu) ms = ms.map(m => m[0] === 0xF1 && m.length > 1 ? m.slice(1) : m); // adresse du testeur renvoyée en tête
     const pos = ms.find(m => m[0] === svc + 0x40);
     if (pos) return { ok: pos };
     const neg = ms.find(m => m[0] === 0x7F && m[1] === svc && m[2] !== 0x78);

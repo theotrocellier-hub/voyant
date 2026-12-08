@@ -20,6 +20,12 @@ const PAR_MARQUE = { renault: RENAULT, dacia: RENAULT, alpine: RENAULT, peugeot:
 const PAR_TYPE = { engine: 'Moteur', transmission: 'Boîte de vitesses', abs: 'ABS / ESP', bodyControl: 'Boîtier habitacle', tpms: 'Pression des pneus',
   steering: 'Direction', cluster: 'Combiné d\'instruments', airbag: 'Airbag', hvac: 'Climatisation', charger: 'Chargeur', battery: 'Batterie',
   gateway: 'Passerelle', telematics: 'Télématique', hybridControl: 'Gestion hybride' };
+// BMW et MINI (séries F et G) : adressage étendu. Le testeur parle en 6F1, 1er octet = adresse du calculateur ; réponse en 6xx.
+// Leurs codes défaut sont des codes maison sur 3 octets (affichés en hexadécimal), pas des codes P/C/B/U.
+const BMW = { '01': 'Airbag (ACSM)', '10': 'Passerelle (ZGW)', '12': 'Moteur (codes BMW détaillés)', '13': 'Moteur, 2e calculateur (DME2)',
+  '18': 'Boîte de vitesses (EGS / DKG)', '29': 'ABS / ESP (DSC)', '30': 'Direction assistée (EPS)', '40': 'Boîtier habitacle (FEM / BDC)',
+  '56': 'Plafonnier et toit (FZD)', '60': 'Combiné d\'instruments (KOMBI)', '63': 'Multimédia (Head Unit)', '78': 'Climatisation (IHKA)' };
+const estBmw = m => /^(bmw(?! motorrad)|mini)/.test(norm(m));
 const STANDARD = { '7E1': 'Boîte de vitesses', '7E2': 'Hybride / électrique', '7E3': 'Batterie', '7E4': 'Batterie / gestion hybride' };
 
 // type de panne (3e octet des codes UDS, norme SAE J2012)
@@ -55,6 +61,10 @@ function nomCalc(marque, tx, type){
 // calculateurs à interroger pour cette marque (le moteur 7E0 est déjà lu par le diagnostic OBD)
 export async function cibles(marque){
   const b = await chargerBase();
+  if (estBmw(marque)){
+    const adr = new Set([...(b.BMW || []).filter(e => e[2]).map(e => e[2].toUpperCase()), ...Object.keys(BMW)]);
+    return [...adr].sort().map(a => ({ tx: '6F1', rx: hex3(0x600 + parseInt(a, 16)), ext: a, id: '6F1.' + a, nom: BMW[a] || 'Calculateur BMW ' + a, maison: true }));
+  }
   const cle = Object.keys(b).find(k => norm(k) === norm(marque)) || Object.keys(b).find(k => norm(k).startsWith(norm(marque) + ' '));
   let liste = cle && marque ? b[cle] : [];
   if (!liste.length){ // marque inconnue : adresses utilisées par au moins 3 constructeurs
@@ -66,7 +76,7 @@ export async function cibles(marque){
   const ajouter = (tx, rx, type) => {
     if (tx.length !== 3 || vus.has(tx) || (rx && rx.length !== 3)) return;
     vus.add(tx);
-    sortie.push({ tx, rx: rx || hex3(parseInt(tx, 16) + 8), nom: nomCalc(marque, tx, type) });
+    sortie.push({ tx, rx: rx || hex3(parseInt(tx, 16) + 8), id: tx, nom: nomCalc(marque, tx, type) });
   };
   for (const tx of ['7E1', '7E2', '7E3', '7E4']){ const e = liste.find(x => x[0] === tx && !x[2]); ajouter(tx, e?.[1], e?.[3]); }
   for (const e of liste) if (!e[2]) ajouter(e[0], e[1], e[3]);
@@ -75,15 +85,16 @@ export async function cibles(marque){
 
 export function decoder(ok, type){
   const codes = new Map();
-  if (type === 'uds'){
+  if (type === 'uds' || type === 'bmw'){
+    const h2 = o => o.toString(16).toUpperCase().padStart(2, '0');
     for (let j = 3; j + 3 < ok.length; j += 4){
-      const st = ok[j + 3], code = codeDtc(ok[j], ok[j + 1]);
+      const st = ok[j + 3], code = type === 'bmw' ? h2(ok[j]) + h2(ok[j + 1]) + h2(ok[j + 2]) : codeDtc(ok[j], ok[j + 1]);
       if (!code || (!(st & 0x0D) && !(st & 0x80))) continue; // ni présent, ni en attente, ni confirmé
       const statuts = [];
       if (st & 0x01) statuts.push('present');
       if (st & 0x08 || (st & 0x80 && !(st & 0x05))) statuts.push('memorise');
       if (st & 0x04 && !(st & 0x08)) statuts.push('attente');
-      codes.set(code + ok[j + 2], { code, type: typePanne(ok[j + 2]), statuts, voyant: !!(st & 0x80) });
+      codes.set(code + ok[j + 2], { code, type: type === 'bmw' ? '' : typePanne(ok[j + 2]), statuts, voyant: !!(st & 0x80), ...(type === 'bmw' ? { maison: true } : {}) });
     }
   } else {
     for (let j = 2; j + 2 < ok.length; j += 3){
@@ -100,10 +111,10 @@ export async function lireCalculateurs(v, marque, progres = () => {}){
   try {
     for (const [i, c] of liste.entries()){
       progres(c.nom, i / liste.length);
-      await v.adresser(c.tx, c.rx);
-      let r = await v.demander('1902FF', 1500), type = 'uds';
+      await v.adresser(c.tx, c.rx, c.ext);
+      let r = await v.demander('1902FF', 1500), type = c.maison ? 'bmw' : 'uds';
       if (!r) continue; // personne à cette adresse
-      if (!r.ok){
+      if (!r.ok && !c.maison){
         for (const [q, t] of [['1802FF00', 'kwp'], ['17FF00', 'kwp']]){
           const k = await v.demander(q, 1500);
           if (k?.ok){ r = k; type = t; break; }
@@ -129,8 +140,8 @@ export async function effacerCalculateurs(v, liste){
   let n = 0;
   try {
     for (const c of liste.filter(x => x.lisible && x.codes.length)){
-      await v.adresser(c.tx, c.rx);
-      const r = await v.demander(c.type === 'uds' ? '14FFFFFF' : '14FF00', 4000);
+      await v.adresser(c.tx, c.rx, c.ext);
+      const r = await v.demander(c.type === 'kwp' ? '14FF00' : '14FFFFFF', 4000);
       if (r?.ok) n++;
     }
   } finally { await v.retablir(); }
