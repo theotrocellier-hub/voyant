@@ -294,8 +294,10 @@ async function lancer(){
       for (const c of r.calculateurs || []){
         const p = profil(c.nom);
         c.codes = await Promise.all(c.codes.map(async d => {
-          const f = await fiche(d.code, marque);
-          return { ...d, fiche: f, g: f.connu ? f.gravite : p.g, conseil: f.connu ? f.conseil : p.k, calc: c.tx };
+          const f = d.maison ? { code: d.code, titre: `Code ${marque || 'constructeur'} ${d.code}`, gravite: p.g, domaine: c.nom, en: '', connu: false, causes: [],
+              explication: `Code propre à ${marque || 'la marque'} : sa signification exacte se lit avec l'outil du constructeur (ISTA chez BMW). Note-le pour le garage.` }
+            : await fiche(d.code, marque);
+          return { ...d, fiche: f, g: f.connu ? f.gravite : p.g, conseil: f.connu ? f.conseil : p.k, calc: c.id };
         }));
       }
     });
@@ -321,7 +323,7 @@ async function lancer(){
 // défauts actifs (moteur : mémorisés ou en attente ; autres calculateurs : tous), avec une clé par défaut
 function actifs(r){
   const l = r.codes.filter(c => c.statuts.some(s => s !== 'permanent')).map(c => ({ cle: c.code, c }));
-  for (const k of r.calculateurs || []) for (const d of k.codes) l.push({ cle: k.tx + ':' + d.code, c: d, calc: k });
+  for (const k of r.calculateurs || []) for (const d of k.codes) l.push({ cle: k.id + ':' + d.code, c: d, calc: k });
   return l;
 }
 
@@ -409,7 +411,7 @@ function rendreRapport(r){
   if (r.calculateurs){
     const avec = r.calculateurs.filter(k => k.codes.length), sans = r.calculateurs.filter(k => k.lisible && !k.codes.length), muets = r.calculateurs.filter(k => !k.lisible);
     for (const k of avec) parts.push(`<section class="bloc"><h2 class="titre-bloc">${esc(k.nom)} (${k.codes.length})</h2>
-      <ul class="codes">${k.codes.map(d => codeHtml(d, etiq(k.tx + ':' + d.code))).join('')}</ul></section>`);
+      <ul class="codes">${k.codes.map(d => codeHtml(d, etiq(k.id + ':' + d.code))).join('')}</ul></section>`);
     parts.push(`<section class="carte"><h2>Autres calculateurs</h2>
       ${sans.length ? `<p><b class="c0">Sans défaut :</b> ${esc(sans.map(k => k.nom).join(', '))}.</p>` : ''}
       ${muets.length ? `<p class="note">Présents mais défauts non lisibles : ${esc(muets.map(k => k.nom).join(', '))}.</p>` : ''}
