@@ -1,0 +1,11 @@
+{
+  "name": "voyant",
+  "private": true,
+  "type": "module",
+  "description": "Voyant : diagnostic OBD2 (boîtier ELM327 Bluetooth LE) en web app installable",
+  "scripts": {
+    "test": "node scripts/test.mjs",
+    "dev": "cd public && python3 -m http.server 8765 --bind 127.0.0.1",
+    "publier": "npm test && git push origin main && git subtree push --prefix public origin gh-pages"
+  }
+}

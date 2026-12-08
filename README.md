@@ -1,0 +1,66 @@
+# Voyant – diagnostic auto
+
+Web app installable (PWA) qui se connecte à un boîtier OBD2 **ELM327 Bluetooth LE** (Vgate iCar Pro BLE 4.0 et compatibles).
+Plus simple qu'OBD iCar Pro : pas de compteurs, trajets ni banc, seulement le diagnostic et les options.
+
+## Onglet Diagnostic (toutes les marques)
+Norme OBD commune à toutes les voitures (essence depuis 2001, diesel depuis 2004 en Europe ; 1996 aux États-Unis).
+- Identité : VIN (09 02), marque et pays déduits du VIN (`js/marques.js`), protocole, batterie (ATRV).
+- Voyant moteur, nombre de codes et tests antipollution (01 01).
+- Défauts mémorisés (03), en attente (07), permanents (0A), conditions au moment de la panne (02).
+- Verdict en 5 niveaux : Tout va bien, À surveiller, À faire réparer, Urgent, Arrête le moteur.
+- Explications en français (`js/codes.js`) : titre, gravité, causes probables, que faire. Il y a 265 fiches, dont les ratés d'allumage, le mélange, le catalyseur, les sondes lambda, la distribution, les capteurs, le turbo, l'EGR, le FAP, le préchauffage et le réseau. Les autres codes gardent la description de la norme, en anglais (`data/codes-en.json`, base Wal33D/dtc-database, licence MIT).
+- **Autres calculateurs** (voitures en CAN 11 bits, en général depuis 2008), en lecture seule. Le module est `js/calculateurs.js`.
+  - Les adresses par marque viennent de `data/calculateurs.json` (base OBDb, licence CC BY-SA 4.0, reprise d'OBD iCar Pro). Il y a 84 marques. Pour une marque inconnue, l'appli essaie les adresses communes à au moins 3 constructeurs.
+  - Lecture UDS `19 02 FF`, sinon KWP `18 02 FF 00` ou `17 FF 00`. Le type de panne est traduit en français (norme SAE J2012).
+  - La gravité et le conseil dépendent du calculateur : airbag, ABS / ESP, direction, boîte…
+- Codes propres aux marques : `data/marques/*.json`, 32 marques, avec Seat, Škoda et Cupra rattachées à Volkswagen, etc. Il n'y en a pas pour Renault ni PSA.
+- **Contrôle technique** : Prêt, À vérifier ou Pas prêt, d'après le voyant moteur, les défauts airbag et ABS, et les tests antipollution.
+- **Depuis le dernier diagnostic** : nouveaux défauts, défauts revenus après un effacement, défauts disparus. Les effacements sont notés dans l'historique.
+- Effacement, avec confirmation et moteur coupé : `04` pour le moteur, `14 FF FF FF` ou `14 FF 00` pour les autres calculateurs.
+- **Test batterie et alternateur** :
+  - 4 étapes : moteur coupé, creux pendant le démarrage, ralenti, puis phares et ventilation allumés ;
+  - seuils : 12,3 V au repos, 9,6 / 10 V au démarrage, de 13,0 à 15,0 V en charge ;
+  - tient compte des alternateurs pilotés.
+- Partage du rapport en texte, **PDF** par la fenêtre d'impression (mise en page papier), valeurs en direct, historique local.
+- Bluetooth :
+  - après une coupure, 3 essais de reconnexion automatique ;
+  - si le navigateur garde l'autorisation (`getDevices`), bouton « Reconnecter » sans passer par la liste.
+
+## Onglet Options (par marque)
+Réglages à activer ou désactiver, rangés dans les calculateurs (`js/options.js`). Les recettes sont reprises d'OBD iCar Pro, qui les tient des bases Renault DDT.
+- **Renault / Dacia, famille Clio 4** (Clio 4 dont RS, Captur 1, Twingo 3, Dacia 2012-2020) :
+  - boîtier habitacle T4 (745 → 765) : Stop & Start, vitres fermées au verrouillage, bip au verrouillage, essuie-glace arrière en marche arrière, warnings au freinage d'urgence ;
+  - compteur (743 → 763) : heure, éco-conduite, page température, bip du limiteur ;
+  - Stop & Start dans le calculateur moteur (7E0, 29F5) pour Kadjar, Mégane 4, Scénic 4 et Talisman.
+- Sécurité :
+  - identification du calculateur avant tout envoi (fournisseur et version), sinon rien n'est envoyé ;
+  - batterie d'au moins 11,8 V, moteur coupé ;
+  - seul le bit du réglage est modifié, puis il est relu ;
+  - valeur d'origine gardée sur le téléphone, avec un bouton « Tout remettre comme à l'origine ».
+- Ajouter une marque : décrire ses calculateurs et options dans `options.js`, avec des recettes vérifiées. Ne jamais en deviner.
+
+## Fichiers
+- `public/js/obd.js` : Bluetooth, file de commandes ELM327, découpage des trames CAN, services OBD.
+- `public/js/demo.js` : Clio 4 simulée (moteur, boîtier T4, compteur) pour le mode démo et les tests.
+- `public/js/app.js` : interface.
+- `public/sw.js` : réseau d'abord, cache en secours.
+
+## Tester
+- `npm test` : toute la chaîne sur la voiture simulée (diagnostic, options, effacement).
+- `npm run dev` : ouvre http://127.0.0.1:8765, puis « Essayer sans voiture (démo) ».
+- iPhone : Safari n'a pas le Bluetooth web. Il y a deux solutions :
+  - l'appli **Bluefy** ;
+  - l'appli iPhone de `ios/` (voir `ios/LISEZMOI.md`), qui a besoin de Xcode pour l'installation.
+
+## Publier
+GitHub Pages : https://theotrocellier-hub.github.io/voyant/
+- `npm run publier` lance `npm test`, envoie `main`, puis publie le dossier `public` sur la branche `gh-pages`, celle que sert GitHub Pages. Si un test échoue, rien n'est publié.
+- Pas de fonction serveur.
+- L'ancienne adresse voyant-diagnostic.netlify.app renvoie vers la nouvelle.
+
+## Licences des données
+- `data/calculateurs.json` : OBDb, licence CC BY-SA 4.0.
+- `data/codes-en.json` et `data/marques/` : Wal33D/dtc-database, licence MIT.
+
+Détails dans `public/data/LICENCES.md`.
