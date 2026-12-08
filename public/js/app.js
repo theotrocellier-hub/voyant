@@ -7,7 +7,8 @@ import { TransportDemo } from './demo.js';
 import { fiche, GRAVITES } from './codes.js';
 import { lireVin, MARQUES } from './marques.js';
 import { Codage, optionsPour, MARQUES_OPTIONS } from './options.js';
-import { lireCalculateurs, effacerCalculateurs, profil } from './calculateurs.js';
+import { lireCalculateurs, effacerCalculateurs, profil, lireMoteurUds } from './calculateurs.js';
+import { Scanner3D, zonePour } from './anim3d.js';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -16,9 +17,12 @@ const fmtV = v => v == null ? '–' : nf(v, 1) + ' V';
 const dateCourte = t => new Date(t).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const dateLongue = t => new Date(t).toLocaleString('fr-FR', { dateStyle: 'long', timeStyle: 'short' });
 const appliIphone = () => window.__obdApp === 'ios';
+const k24 = v => v > 18 ? 2 : 1; // camions, cars et gros utilitaires : circuit 24 V
 
 const S = { t: null, elm: null, v: null, demo: false, infos: null, rapport: null, codage: null, options: null,
   occupe: false, direct: false, boucle: null, reconnexion: false, journal: [] };
+
+const anim = new Scanner3D(document.getElementById('scan3d'));
 
 const STATUTS = {
   present: { nom: 'Présent', aide: 'Le défaut est là en ce moment.' },
@@ -90,7 +94,10 @@ function voitureHtml(i, extra = []){
   const lignes = [
     i.vin && ['VIN', `<span class="mono">${esc(i.vin)}</span>`],
     i.pays && ['Fabriquée en', esc(i.pays)],
-    i.tension && ['Batterie', esc(fmtV(i.tension) + (i.tension > 13.2 ? ' (en charge)' : i.tension < 12 ? ' (faible)' : ''))],
+    i.energie && ['Énergie', esc(i.energie)],
+    i.km && ['Kilométrage', esc(nf(i.km) + ' km')],
+    i.tension && ['Batterie', esc(fmtV(i.tension) + (k24(i.tension) > 1 ? ' (circuit 24 V)' : '')
+      + (i.tension / k24(i.tension) > 13.2 ? ' (en charge)' : i.tension / k24(i.tension) < 12 ? ' (faible)' : ''))],
     i.protocole && ['Protocole', esc(i.protocole)],
     ...extra,
   ].filter(Boolean);
@@ -116,9 +123,10 @@ async function connecter(demo, appareil = null){
     const v = new Voiture(S.elm);
     await v.connecter(e => { msg.textContent = e + '…'; etat(e + '…', 'travail'); });
     msg.textContent = 'Identification de la voiture…';
-    const vin = await v.vin(), tension = await v.tension();
+    const vin = await v.vin(), tension = await v.tension(), energie = await v.energie();
+    const km = v.pids.has(0xA6) ? (await v.valeur(0xA6))?.valeur : null;
     const lu = lireVin(vin);
-    S.infos = { vin, marque: lu.marque || localStorage.getItem('voyant:marque:' + (vin || '?')) || '', pays: lu.pays, tension,
+    S.infos = { vin, marque: lu.marque || localStorage.getItem('voyant:marque:' + (vin || '?')) || '', pays: lu.pays, tension, energie, km,
       protocole: v.nomProtocole, version: v.version, boitier: t.nom };
     journal('# Voiture : ' + JSON.stringify(S.infos));
     if (!demo && t.device?.id) localStorage.setItem('voyant:boitier', JSON.stringify({ id: t.device.id, nom: t.nom }));
@@ -230,31 +238,52 @@ async function lancer(){
   S.occupe = true; S.rapport = null;
   afficherDiag();
   $('progression').hidden = false;
-  const v = S.v, autres = can11(v);
-  const etapes = ['Voyant et tests antipollution', 'Défauts mémorisés', 'Défauts en attente', 'Défauts permanents',
-    'Conditions au moment de la panne', 'Compteurs et température', ...(autres ? ['Autres calculateurs (ABS, airbag, boîte…)'] : []), 'Explication des codes'];
+  const v = S.v, autres = can11(v), uds = !!v.uds;
+  const AUTRES = 'Autres calculateurs (ABS, airbag, boîte…)';
+  const etapes = uds
+    ? ['Voyant et défauts du moteur', 'Compteurs et température', ...(autres ? [AUTRES] : []), 'Explication des codes']
+    : ['Voyant et tests antipollution', 'Défauts mémorisés', 'Défauts en attente', 'Défauts permanents', 'Conditions au moment de la panne',
+      ...(v.can ? ['Ratés d\'allumage par cylindre'] : []), 'Compteurs et température', ...(autres ? [AUTRES] : []), 'Explication des codes'];
   const ul = $('progEtapes');
   ul.innerHTML = etapes.map(e => `<li>${esc(e)}</li>`).join('');
   const lis = [...ul.children]; let i = 0;
-  const etape = async fn => { lis[i].className = 'encours'; try { return await fn(lis[i]); } finally { lis[i].className = 'fait'; i++; } };
+  const etape = async fn => {
+    lis[i].className = 'encours'; anim.zone(zonePour(etapes[i]));
+    try { return await fn(lis[i]); } finally { lis[i].className = 'fait'; i++; }
+  };
+  anim.demarrer();
   etat('Diagnostic…', 'travail');
   try {
     const marque = S.infos.marque, r = { date: Date.now(), infos: { ...S.infos }, demo: S.demo };
-    r.etat = await etape(() => v.etat());
     const codes = new Map();
     const ajouter = (liste, statut) => liste.forEach(c => { if (!codes.has(c)) codes.set(c, { code: c, statuts: [] }); codes.get(c).statuts.push(statut); });
-    ajouter(await etape(() => v.codes('03')), 'memorise');
-    ajouter(await etape(() => v.codes('07')), 'attente');
-    ajouter(await etape(() => v.codes('0A')), 'permanent');
-    r.figee = await etape(() => v.conditions());
+    if (uds){
+      // voiture récente : défauts lus en UDS ; voyant déduit des défauts si l'état classique n'existe plus
+      await etape(async () => {
+        r.etat = await v.etat();
+        const l = await lireMoteurUds(v) || [];
+        for (const d of l){
+          const c = codes.get(d.code) || codes.set(d.code, { code: d.code, statuts: [], type: d.type }).get(d.code);
+          for (const s of d.statuts) if (!c.statuts.includes(s)) c.statuts.push(s);
+        }
+        if (!r.etat) r.etat = { voyant: l.some(d => d.voyant), nb: l.filter(d => d.statuts.includes('memorise')).length, diesel: false, moniteurs: [], sansTests: true };
+      });
+    } else {
+      r.etat = await etape(() => v.etat());
+      ajouter(await etape(() => v.codes('03')), 'memorise');
+      ajouter(await etape(() => v.codes('07')), 'attente');
+      ajouter(await etape(() => v.codes('0A')), 'permanent');
+      r.figee = await etape(() => v.conditions());
+      if (v.can) r.rates = await etape(() => v.ratesCylindres());
+    }
     r.compteurs = await etape(async () => {
       const o = {};
-      for (const pid of [0x05, 0x21, 0x4D, 0x31, 0x30, 0x4E]) if (v.pids.has(pid)){ const x = await v.valeur(pid); if (x) o[pid] = x; }
+      for (const pid of [0x05, 0x21, 0x4D, 0x31, 0x30, 0x4E, 0xA6, 0x5B]) if (v.pids.has(pid)){ const x = await v.valeur(pid); if (x) o[pid] = x; }
       return o;
     });
     r.tension = await v.tension() ?? S.infos.tension;
     S.infos.tension = r.infos.tension = r.tension;
-    r.calculateurs = autres ? await etape(li => lireCalculateurs(v, marque, nom => { li.textContent = 'Autres calculateurs : ' + nom; })) : null;
+    r.calculateurs = autres ? await etape(li => lireCalculateurs(v, marque, nom => { li.textContent = 'Autres calculateurs : ' + nom; anim.zone(zonePour(nom)); })) : null;
     await etape(async () => {
       r.codes = await Promise.all([...codes.values()].map(async c => {
         const f = await fiche(c.code, marque);
@@ -280,6 +309,7 @@ async function lancer(){
     journal('! ' + e.message);
     toast('Diagnostic interrompu : ' + e.message, true);
   } finally {
+    anim.arreter();
     S.occupe = false;
     $('progression').hidden = true;
     etatConnecte();
@@ -322,6 +352,7 @@ function controleTechnique(r){
     if (/airbag/i.test(k.nom)) verifier.push('Défaut airbag enregistré : si le témoin airbag reste allumé au tableau de bord, c\'est une contre-visite.');
     if (/ABS|ESP/i.test(k.nom)) verifier.push('Défaut ABS / ESP enregistré : si le témoin reste allumé au tableau de bord, c\'est une contre-visite.');
   }
+  if (!r.etat || r.etat.sansTests) verifier.push('Ta voiture suit la norme récente (OBD sur UDS) ou ne donne pas l\'état de ses tests antipollution : Voyant ne peut pas dire s\'ils sont faits. Le contrôleur le verra avec son outil.');
   const non = (r.etat?.moniteurs || []).filter(m => !m.pret && !m.continu);
   if (non.length) verifier.push(`${non.length} test${non.length > 1 ? 's' : ''} antipollution pas encore fait${non.length > 1 ? 's' : ''} (${non.map(m => m.nom.toLowerCase()).join(', ')}) : c'est le signe d'un effacement récent ou d'une batterie débranchée. Roule une centaine de kilomètres, en ville et sur route, avant d'y aller.`);
   if (bloquant.length) return { n: 3, titre: 'Pas prêt', points: [...bloquant, ...verifier] };
@@ -372,6 +403,9 @@ function rendreRapport(r){
     ${r.codes.length ? `<ul class="codes">${r.codes.map(c => codeHtml(c, etiq(c.code))).join('')}</ul>`
       : '<div class="carte vide-carte"><p>Aucun défaut moteur, ni mémorisé, ni en attente, ni permanent.</p></div>'}</section>`);
 
+  const rh = ratesHtml(r);
+  if (rh) parts.push(rh);
+
   if (r.calculateurs){
     const avec = r.calculateurs.filter(k => k.codes.length), sans = r.calculateurs.filter(k => k.lisible && !k.codes.length), muets = r.calculateurs.filter(k => !k.lisible);
     for (const k of avec) parts.push(`<section class="bloc"><h2 class="titre-bloc">${esc(k.nom)} (${k.codes.length})</h2>
@@ -408,6 +442,8 @@ function rendreRapport(r){
   if (C[0x21] && r.etat?.voyant) lignes.push(['Distance parcourue voyant allumé', nf(C[0x21].valeur) + ' km']);
   if (C[0x4D] && r.etat?.voyant) lignes.push(['Temps de marche voyant allumé', duree(C[0x4D].valeur)]);
   if (C[0x05]) lignes.push(['Température du moteur', nf(C[0x05].valeur) + ' °C']);
+  if (C[0xA6]) lignes.push(['Kilométrage', nf(C[0xA6].valeur) + ' km']);
+  if (C[0x5B]) lignes.push(['Batterie hybride : durée de vie restante', nf(C[0x5B].valeur) + ' %']);
   if (lignes.length) parts.push(`<section class="carte"><h2>Compteurs</h2><ul class="liste">${lignes.map(([k, v]) => `<li><span>${esc(k)}</span><span class="v">${esc(v)}</span></li>`).join('')}</ul></section>`);
 
   const effacable = r.codes.length || r.etat?.voyant || (r.calculateurs || []).some(k => k.codes.length);
@@ -421,6 +457,22 @@ function rendreRapport(r){
 }
 
 const listeFr = l => l.length < 2 ? l.join('') : l.slice(0, -1).join(', ') + ' et ' + l.at(-1);
+// compteurs de ratés d'allumage par cylindre : affichés s'il y en a, ou si un code de ratés est présent
+function ratesHtml(r){
+  if (!r.rates) return '';
+  const codeRates = r.codes.some(c => /^P03\d\d$/.test(c.code));
+  const max = Math.max(0, ...r.rates.map(c => Math.max(c.trajet || 0, c.moyenne || 0)));
+  if (!max && !codeRates) return '';
+  const pire = r.rates.reduce((a, c) => (c.trajet || 0) + (c.moyenne || 0) > (a.trajet || 0) + (a.moyenne || 0) ? c : a);
+  return `<section class="carte"><h2>Ratés d'allumage par cylindre</h2>
+    <p class="note">${max ? `Le cylindre ${pire.n} rate le plus. ` : 'Aucun raté compté sur les derniers trajets : le défaut est peut-être ancien. '}Sur certaines voitures, les cylindres sont numérotés dans l'ordre d'allumage.</p>
+    <ul class="rates">${r.rates.map(c => {
+      const t = c.trajet || 0, m = c.moyenne || 0, l = max ? Math.max(t, m) / max * 100 : 0;
+      return `<li><span>Cylindre ${c.n}</span><span class="jauge"><span style="width:${l.toFixed(0)}%"${l ? '' : ' hidden'}></span></span>
+        <span class="v">${c.trajet != null ? `${nf(t)} ce trajet` : ''}${c.trajet != null && c.moyenne != null ? ' · ' : ''}${c.moyenne != null ? `${nf(m)} en moyenne` : ''}</span></li>`;
+    }).join('')}</ul></section>`;
+}
+
 const duree = min => min >= 60 ? `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, '0')}` : `${min} min`;
 
 function codeHtml(c, marque = ''){
@@ -460,6 +512,8 @@ function texteRapport(r){
   L.push('', `Contrôle technique : ${r.ct.titre}. ` + r.ct.points.join(' '));
   if (r.figee) L.push('', `Au moment de la panne (${r.figee.code}) : ` + r.figee.valeurs.map(x => `${x.nom.toLowerCase()} ${nf(x.valeur, x.d)} ${x.unite}`).join(', '));
   if (r.compteurs?.[0x31]) L.push(`Distance depuis l'effacement des codes : ${nf(r.compteurs[0x31].valeur)} km`);
+  if (r.compteurs?.[0xA6]) L.push(`Kilométrage : ${nf(r.compteurs[0xA6].valeur)} km`);
+  if (r.rates?.some(c => c.trajet || c.moyenne)) L.push('Ratés par cylindre (ce trajet / moyenne) : ' + r.rates.map(c => `n° ${c.n} ${c.trajet ?? '–'}/${c.moyenne ?? '–'}`).join(', '));
   L.push('', 'Lu avec Voyant.');
   return L.join('\n');
 }
@@ -580,7 +634,9 @@ async function testBatterie(){
     await pause(1500);
     const repos = await mediane();
     if (!repos) throw new Error('Le boîtier ne donne pas la tension de la batterie.');
-    lignes.push(['Moteur coupé', fmtV(repos), repos >= 12.3 ? 'pret' : 'pasPret']); montrer();
+    const k = k24(repos); // circuit 24 V : deux batteries de 12 V, seuils doublés
+    if (k > 1) lignes.push(['Circuit électrique', '24 V']);
+    lignes.push(['Moteur coupé', fmtV(repos), repos / k >= 12.3 ? 'pret' : 'pasPret']); montrer();
 
     // 2. démarrage : on guette le creux de tension
     dire('<b>2/4</b> <span class="fort">Démarre le moteur maintenant.</span>');
@@ -591,17 +647,17 @@ async function testBatterie(){
       const t = await v.tension();
       if (t == null) continue;
       if (t < mini) mini = t;
-      if (t < repos - 0.4) chute = true;
-      if (t > 13.0 || (chute && t > repos + 0.2)){ tourne = true; break; }
+      if (t < repos - 0.4 * k) chute = true;
+      if (t > 13.0 * k || (chute && t > repos + 0.2 * k)){ tourne = true; break; }
     }
     if (!tourne && !chute) throw new Error('Je n\'ai pas vu de démarrage. Relance le test et démarre quand c\'est demandé.');
-    lignes.push(['Pendant le démarrage (plus bas)', chute ? fmtV(mini) : 'non mesuré', chute ? (mini >= 10 ? 'pret' : 'pasPret') : '']); montrer();
+    lignes.push(['Pendant le démarrage (plus bas)', chute ? fmtV(mini) : 'non mesuré', chute ? (mini / k >= 10 ? 'pret' : 'pasPret') : '']); montrer();
 
     // 3. moteur au ralenti
     dire('<b>3/4</b> Laisse tourner au ralenti…');
     await pause(4000);
     const charge = await mediane();
-    lignes.push(['Moteur au ralenti', fmtV(charge), charge >= 13.4 && charge <= 14.9 ? 'pret' : 'pasPret']); montrer();
+    lignes.push(['Moteur au ralenti', fmtV(charge), charge / k >= 13.4 && charge / k <= 14.9 ? 'pret' : 'pasPret']); montrer();
 
     // 4. avec des consommateurs
     dire('<b>4/4</b> Allume les phares, la ventilation à fond et la lunette arrière dégivrante.');
@@ -609,9 +665,9 @@ async function testBatterie(){
     await pause(7000);
     dire('<b>4/4</b> Mesure avec les consommateurs…');
     const conso = await mediane();
-    lignes.push(['Phares et ventilation allumés', fmtV(conso), conso >= 13.2 && conso <= 14.9 ? 'pret' : 'pasPret']); montrer();
+    lignes.push(['Phares et ventilation allumés', fmtV(conso), conso / k >= 13.2 && conso / k <= 14.9 ? 'pret' : 'pasPret']); montrer();
     dire('Test terminé : tu peux éteindre les phares et la ventilation.');
-    $('batVerdict').innerHTML = verdictBatterie(repos, chute ? mini : null, charge, conso);
+    $('batVerdict').innerHTML = verdictBatterie(repos / k, chute ? mini / k : null, charge / k, conso / k);
     journal(`# Test batterie : repos ${repos}, démarrage ${chute ? mini : '?'}, ralenti ${charge}, conso ${conso}`);
   } catch (e){
     dire(esc(e.message));
@@ -642,7 +698,8 @@ function verdictBatterie(repos, mini, charge, conso){
 }
 
 // ---------- valeurs en direct ----------
-const ORDRE = [0x0C, 0x0D, 0x05, 0x5C, 0x42, 0x04, 0x11, 0x49, 0x0B, 0x10, 0x0F, 0x46, 0x06, 0x07, 0x08, 0x09, 0x0E, 0x23, 0x2C, 0x2F, 0x5E, 0x3C, 0x33, 0x1F];
+const ORDRE = [0x0C, 0x0D, 0x05, 0x5C, 0x42, 0x5B, 0x04, 0x11, 0x49, 0x0B, 0x10, 0x0F, 0x46, 0x06, 0x07, 0x08, 0x09, 0x0E, 0x23, 0x2C, 0x2F, 0x52,
+  0x5E, 0x3C, 0x78, 0x33, 0xA6, 0x1F];
 async function basculerDirect(){
   if (S.direct) return arreterDirect();
   if (S.occupe || !S.v) return;

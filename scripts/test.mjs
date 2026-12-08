@@ -28,6 +28,12 @@ ok(JSON.stringify(await v.codes('07')) === '["P0171"]', 'codes en attente');
 ok(JSON.stringify(await v.codes('0A')) === '["P0301"]', 'codes permanents');
 const f = await v.conditions(); ok(f && f.code === 'P0301' && f.valeurs.length >= 5, 'conditions figées : ' + f?.valeurs.map(x => x.nom + ' ' + x.valeur.toFixed(x.d)).join(', '));
 const rpm = await v.valeur(0x0C); ok(rpm && rpm.valeur > 700, 'régime ' + rpm?.valeur);
+ok(e.moniteurs.find(m => m.nom.startsWith('Récupération'))?.pret === false && e.moniteurs.filter(m => m.continu).length === 3, 'tests fusionnés (moteur + boîte automatique)');
+ok(await v.energie() === 'Essence', 'énergie : essence');
+const km = await v.valeur(0xA6); ok(km && Math.abs(km.valeur - 87412.3) < 0.01, 'kilométrage ' + km?.valeur);
+const rates = await v.ratesCylindres();
+ok(rates?.length === 4 && rates[0].moyenne === 18 && rates[0].trajet === 42 && rates[2].moyenne === 1, 'ratés par cylindre : ' + rates?.map(c => `${c.n}:${c.trajet}/${c.moyenne}`).join(' '));
+ok(decouper('41010000\r410100').length === 2, 'deux calculateurs, deux réponses');
 ok((await v.tension()) > 12, 'tension');
 console.log('fiches :', nbFiches());
 const fi = await fiche('P0301'); ok(fi.connu && fi.gravite === 3, 'fiche P0301 : ' + fi.titre);
@@ -71,5 +77,31 @@ const creux = await v.tension(); await new Promise(r => setTimeout(r, 1200)); co
 ok(repos > 12.3 && creux < 10.5 && marche > 13.5, `batterie : repos ${repos}, démarrage ${creux}, moteur tournant ${marche}`);
 // effacement
 ok(await v.effacer(), 'effacement');
+ok((await v.ratesCylindres())?.[0].trajet === 0, 'compteurs de ratés remis à zéro');
 ok((await v.codes('03')).length === 0 && (await v.etat()).voyant === false, 'plus de codes après effacement');
 console.log('\nextrait du journal :\n' + log.filter(l => l.startsWith('#')).join('\n'));
+
+// voiture récente « OBD sur UDS » (SAE J1979-2) : ne répond plus à 01 00
+{
+  const tu = new TransportDemo({ uds: true }); await tu.ouvrir();
+  const vu = new Voiture(new Elm(tu, () => {}));
+  await vu.connecter(() => {});
+  ok(vu.uds === 'obd' && vu.protocole === '6', 'OBD sur UDS détecté : ' + vu.nomProtocole);
+  ok(vu.pids.has(0x0C) && vu.pids.has(0xA6), 'valeurs disponibles par 22 F4xx');
+  ok((await vu.valeur(0x0C))?.valeur > 700, 'régime en OBD sur UDS');
+  ok(await vu.vin() === 'VF15RRL0H49123456', 'VIN en OBD sur UDS (22 F8 02)');
+  ok(await vu.etat() === null && await vu.conditions() === null && await vu.ratesCylindres() === null, 'pas d\'état classique : déduit des défauts');
+  const { lireMoteurUds } = await import(R + 'calculateurs.js');
+  const du = await lireMoteurUds(vu);
+  ok(du?.length === 2 && du[0].code === 'P0301' && du[0].voyant && du[0].statuts.includes('memorise') && du[1].statuts.join() === 'attente', 'défauts moteur en UDS : ' + du?.map(d => d.code + ' ' + d.statuts).join(', '));
+  ok((await vu.valeur(0x0C))?.valeur > 700, 'valeurs OK après la lecture UDS');
+  ok(await vu.effacer() && (await lireMoteurUds(vu)).length === 0, 'effacement en UDS');
+}
+// rien ne répond : message d'aide
+{
+  const tn = new TransportDemo({ uds: true }); await tn.ouvrir();
+  tn.obdUds = () => 'NO DATA'; tn.moteurUds = () => 'NO DATA';
+  const vn = new Voiture(new Elm(tn, () => {}));
+  let msg = ''; try { await vn.connecter(() => {}); } catch (e){ msg = e.message; }
+  ok(/ne répond pas/.test(msg) && /Moto/.test(msg), 'voiture muette : message d\'aide');
+}

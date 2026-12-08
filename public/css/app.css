@@ -187,6 +187,16 @@ main { max-width: 560px; margin: 0 auto; padding: 16px; }
 .hist li.eff { color: var(--doux); font-size: .9rem; }
 #batEtape b { color: var(--accent); margin-right: 4px; }
 #batVerdict .niveau { font-size: 1.25rem; }
+.scan3d { display: block; width: 100%; height: 170px; margin: -2px 0 6px; }
+.compat { font-size: .92rem; color: var(--doux); }
+.compat summary { cursor: pointer; color: var(--texte); font-weight: 600; padding: 4px 0; }
+.compat ul { margin: 8px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
+.compat b { color: var(--texte); font-weight: 600; }
+.rates { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.rates li { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; align-items: center; font-size: .94rem; }
+.rates .jauge { height: 8px; border-radius: 99px; background: var(--surface-2); overflow: hidden; }
+.rates .jauge span { display: block; height: 100%; border-radius: 99px; background: var(--reparer); }
+.rates .v { grid-column: 1 / -1; color: var(--doux); font-size: .86rem; font-variant-numeric: tabular-nums; }
 .vide { color: var(--doux); }
 
 .valeurs { display: grid; grid-template-columns: 1fr auto; margin: 0; }

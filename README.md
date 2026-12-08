@@ -5,11 +5,21 @@ Plus simple qu'OBD iCar Pro : pas de compteurs, trajets ni banc, seulement le di
 
 ## Onglet Diagnostic (toutes les marques)
 Norme OBD commune à toutes les voitures (essence depuis 2001, diesel depuis 2004 en Europe ; 1996 aux États-Unis).
-- Identité : VIN (09 02), marque et pays déduits du VIN (`js/marques.js`), protocole, batterie (ATRV).
-- Voyant moteur, nombre de codes et tests antipollution (01 01).
+- Identité : VIN (09 02), marque et pays déduits du VIN (`js/marques.js`), protocole, batterie (ATRV), énergie (PID 51), kilométrage (PID A6).
+  - Si le VIN est illisible parce que deux calculateurs répondent en même temps, il est redemandé au seul moteur (7E0).
+- Voyant moteur, nombre de codes et tests antipollution (01 01), fusionnés quand plusieurs calculateurs répondent (moteur, boîte automatique, hybride) : un test n'est « fait » que si tous l'ont fait. Filtre à particules essence reconnu.
 - Défauts mémorisés (03), en attente (07), permanents (0A), conditions au moment de la panne (02).
+- **Ratés d'allumage par cylindre** (service 06, CAN) : MID A2 à AD, TID 0B (moyenne des 10 derniers trajets) et 0C (trajet en cours). Format vérifié dans python-OBD.
+- **Voitures récentes « OBD sur UDS »** (SAE J1979-2), qui ne répondent plus à 01 00. Lecture seule :
+  - valeurs par `22 F4xx` (même numéro que le PID) ;
+  - VIN par `22 F802`, sinon `22 F190` ;
+  - défauts du moteur en UDS (`19 02 FF` sur 7E0) ;
+  - voyant déduit des défauts (bit 7 du statut) ;
+  - effacement `14 FF FF FF`.
+  - À vérifier sur une vraie voiture : seule la variante simulée est testée.
+- Si seul le calculateur moteur répond en UDS (certaines électriques), Voyant lit ses défauts et les autres calculateurs.
 - Verdict en 5 niveaux : Tout va bien, À surveiller, À faire réparer, Urgent, Arrête le moteur.
-- Explications en français (`js/codes.js`) : titre, gravité, causes probables, que faire. Il y a 265 fiches, dont les ratés d'allumage, le mélange, le catalyseur, les sondes lambda, la distribution, les capteurs, le turbo, l'EGR, le FAP, le préchauffage et le réseau. Les autres codes gardent la description de la norme, en anglais (`data/codes-en.json`, base Wal33D/dtc-database, licence MIT).
+- Explications en français (`js/codes.js`) : titre, gravité, causes probables, que faire. Il y a 282 fiches, dont les ratés d'allumage, le mélange, le catalyseur, les sondes lambda, la distribution, les capteurs, le turbo, l'EGR, le FAP, le préchauffage, le réseau, l'AdBlue, les capteurs NOx, et les batteries hybrides et électriques. Les autres codes gardent la description de la norme, en anglais (`data/codes-en.json`, base Wal33D/dtc-database, licence MIT).
 - **Autres calculateurs** (voitures en CAN 11 bits, en général depuis 2008), en lecture seule. Le module est `js/calculateurs.js`.
   - Les adresses par marque viennent de `data/calculateurs.json` (base OBDb, licence CC BY-SA 4.0, reprise d'OBD iCar Pro). Il y a 84 marques. Pour une marque inconnue, l'appli essaie les adresses communes à au moins 3 constructeurs.
   - Lecture UDS `19 02 FF`, sinon KWP `18 02 FF 00` ou `17 FF 00`. Le type de panne est traduit en français (norme SAE J2012).
@@ -22,6 +32,8 @@ Norme OBD commune à toutes les voitures (essence depuis 2001, diesel depuis 200
   - 4 étapes : moteur coupé, creux pendant le démarrage, ralenti, puis phares et ventilation allumés ;
   - seuils : 12,3 V au repos, 9,6 / 10 V au démarrage, de 13,0 à 15,0 V en charge ;
   - tient compte des alternateurs pilotés.
+- **Animation 3D** pendant le diagnostic (`js/anim3d.js`) : voiture en fil de fer dessinée sur un canvas, sans bibliothèque. La partie lue s'allume (moteur, roues pour l'ABS, habitacle pour l'airbag…). Image fixe si le téléphone demande moins d'animations.
+- Circuit 24 V (camions, cars) reconnu : seuils du test batterie doublés.
 - Partage du rapport en texte, **PDF** par la fenêtre d'impression (mise en page papier), valeurs en direct, historique local.
 - Bluetooth :
   - après une coupure, 3 essais de reconnexion automatique ;
