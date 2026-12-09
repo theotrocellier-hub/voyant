@@ -235,7 +235,7 @@ function afficherDiag(){
   $('pret').hidden = !co || S.occupe || !!S.rapport;
   if (co){
     const rp = rappels(S.voitureId);
-    $('voiture').innerHTML = voitureHtml({ ...S.infos, plaque: plaqueDe(S.voitureId) }) + (rp.length ? `<div class="rappel"><b>Entretien</b><ul>${rp.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+    $('voiture').innerHTML = voitureHtml({ ...S.infos, plaque: plaqueDe(S.voitureId) }) + (rp.length ? `<div class="rappel"><b>À prévoir</b><ul>${rp.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
       <button class="lien" type="button" data-aller="garage">Voir le garage</button></div>` : '');
   }
   $('rapport').hidden = !co || !S.rapport;
