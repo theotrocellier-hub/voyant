@@ -172,6 +172,7 @@ async function connecter(demo, appareil = null){
 // coupure Bluetooth inattendue : on tente de se reconnecter seul avant d'abandonner
 async function perdu(t){
   if (S.t !== t || S.reconnexion) return;
+  S.coupures = (S.coupures || 0) + 1; // les tests en cours s'arrêtent (voir testBatterie)
   if (t.reconnecter && !t.ferme && S.v){
     S.reconnexion = true; S.direct = false;
     etat('Reconnexion…', 'travail');
@@ -195,6 +196,8 @@ async function perdu(t){
 function deconnecte(t){
   if (S.t !== t) return;
   S.direct = false;
+  S.coupures = (S.coupures || 0) + 1;
+  S.elm?.tuer(); // ce qui tournait encore sur l'ancienne connexion ne doit plus rien envoyer au boîtier
   S.t = S.elm = S.v = S.codage = S.options = null; S.occupe = false;
   valise.oublier(); if (S.vue === 'valise') valise.afficher();
   etat('Non connecté');
@@ -658,7 +661,9 @@ async function testBatterie(){
   await arreterDirect();
   S.occupe = true; S.testBatterie = true; afficherDiag();
   etat('Test batterie…', 'travail');
-  const v = S.v, demo = S.demo ? S.t : null;
+  const v = S.v, demo = S.demo ? S.t : null, coupures = S.coupures || 0;
+  let phase = 'repos';
+  const coupe = () => (S.coupures || 0) !== coupures || S.v !== v;
   const etapeEl = $('batEtape'), mesures = $('batMesures');
   $('batVerdict').innerHTML = ''; mesures.innerHTML = ''; $('btnBatterie').hidden = true; $('batIntro').hidden = true;
   const lignes = [];
@@ -666,7 +671,7 @@ async function testBatterie(){
   const dire = t => { etapeEl.innerHTML = t; };
   const mediane = async (n = 6) => {
     const l = [];
-    for (let i = 0; i < n; i++){ const t = await v.tension(); if (t) l.push(t); await pause(150); }
+    for (let i = 0; i < n; i++){ const t = await v.tension(); if (coupe()) throw new Error('coupure'); if (t) l.push(t); await pause(150); }
     l.sort((a, b) => a - b);
     return l.length ? l[l.length >> 1] : null;
   };
@@ -692,12 +697,14 @@ async function testBatterie(){
 
     // 2. démarrage : on guette le creux de tension
     dire('<b>2/4</b> <span class="fort">Démarre le moteur maintenant.</span>');
+    phase = 'demarrage';
     if (demo) setTimeout(() => demo.simuler('demarrage'), 1200);
     let mini = repos, chute = false, tourne = false;
     const fin = Date.now() + 30000;
     while (Date.now() < fin){
       const t = await v.tension();
-      if (t == null) continue;
+      if (coupe()) throw new Error('coupure');
+      if (t == null){ await pause(150); continue; }
       if (t < mini) mini = t;
       if (t < repos - 0.4 * k) chute = true;
       if (t > 13.0 * k || (chute && t > repos + 0.2 * k)){ tourne = true; break; }
@@ -707,6 +714,7 @@ async function testBatterie(){
 
     // 3. moteur au ralenti
     dire('<b>3/4</b> Laisse tourner au ralenti…');
+    phase = 'ralenti';
     await pause(4000);
     const charge = await mediane();
     lignes.push(['Moteur au ralenti', fmtV(charge), charge / k >= 13.4 && charge / k <= 14.9 ? 'pret' : 'pasPret']); montrer();
@@ -722,11 +730,16 @@ async function testBatterie(){
     $('batVerdict').innerHTML = verdictBatterie(repos / k, chute ? mini / k : null, charge / k, conso / k);
     journal(`# Test batterie : repos ${repos}, démarrage ${chute ? mini : '?'}, ralenti ${charge}, conso ${conso}`);
   } catch (e){
-    dire(esc(e.message));
-    journal('! ' + e.message);
+    const m = e.message !== 'coupure' ? e.message : phase === 'demarrage'
+      ? 'Le boîtier s\'est coupé pendant le démarrage : la tension est descendue trop bas pour lui. Certains boîtiers Bluetooth font ça, mais c\'est souvent le signe d\'une batterie faible. Fais-la tester chez un garagiste (c\'est gratuit dans la plupart des centres auto).'
+      : 'La liaison avec le boîtier a été coupée : test arrêté. Reconnecte-le, puis relance le test.';
+    dire(esc(m));
+    journal('! ' + m);
+    if (e.message === 'coupure' && lignes.length) montrer();
   } finally {
-    await v.retablir().catch(() => {}); // le boîtier a pu redémarrer pendant le démarreur
-    S.occupe = false; S.testBatterie = false;
+    S.testBatterie = false;
+    if (S.v === v && !coupe()){ await v.retablir().catch(() => {}); S.occupe = false; }
+    else if (S.v === v) S.occupe = false; // reconnecté tout seul : la connexion est déjà prête
     $('btnBatterie').hidden = false; $('btnBatterie').lastChild.textContent = 'Refaire le test';
     etatConnecte(); afficherDiag();
   }

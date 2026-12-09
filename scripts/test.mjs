@@ -173,3 +173,14 @@ console.log('\nextrait du journal :\n' + log.filter(l => l.startsWith('#')).join
   await act.sortir();
   ok(act.on.size === 0 && act.timer === null, 'actionneurs : tout arrêté en sortant');
 }
+
+// boîtier lent : une réponse arrivée après le délai ne doit pas être prise pour la réponse suivante
+{
+  const ft = { onData: null, async ecrire(c){ c = c.trim(); if (!c) return setTimeout(() => this.onData('STOPPED\r\r>'), 20);
+    setTimeout(() => this.onData((c === 'LENT' ? '4100BE3EB813' : c === 'ATRV' ? '12.6V' : 'OK') + '\r\r>'), c === 'LENT' ? 400 : 20); } };
+  const e2 = new Elm(ft);
+  const r1 = await e2.envoyer('LENT', 150), r2 = await e2.envoyer('ATRV', 1000);
+  ok(r1 === 'TIMEOUT' && r2.startsWith('12.6V'), 'réponse en retard ignorée, la suivante est la bonne : ' + JSON.stringify(r2));
+  e2.tuer();
+  ok((await e2.envoyer('ATRV', 1000)).startsWith('ERROR'), 'connexion perdue : plus rien n\'est envoyé');
+}

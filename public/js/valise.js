@@ -468,9 +468,10 @@ export function monterValise({ etat, occuper, feuille, toast, fiche, journal }){
       if (ui.direct){ ui.direct = false; return; }
       if (S.occupe) return;
       ui.direct = true; await occuper(true); afficher();
+      const v0 = S.v;
       ui.boucle = (async () => {
         try {
-          while (ui.direct && etat().v === S.v){
+          while (ui.direct && etat().v === v0){
             for (const cmd of ui.cmdsOk || []){
               if (!ui.direct) break;
               for (const x of await calc.lire(cmd) || []){ const y = ui.valeurs.find(v => v.n === x.n && v.g === x.g); if (y) Object.assign(y, x); }
