@@ -24,7 +24,7 @@
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 @media (prefers-color-scheme: light) {
-  :root {
+  :root:not([data-theme="sombre"]) {
     --fond: #F4F5F7; --surface: #FFFFFF; --surface-2: #EEF0F3; --trait: #DCE0E5; --texte: #12171C; --doux: #5B6672;
     --accent: #A35F00; --accent-texte: #FFFFFF;
     --ok: #17794A; --surveiller: #8A6100; --reparer: #B04A12; --urgent: #CC2E2E; --danger: #C42B2B;
@@ -32,6 +32,14 @@
     --ombre: 0 10px 30px rgba(20, 30, 40, .16);
   }
 }
+:root[data-theme="clair"] {
+    --fond: #F4F5F7; --surface: #FFFFFF; --surface-2: #EEF0F3; --trait: #DCE0E5; --texte: #12171C; --doux: #5B6672;
+    --accent: #A35F00; --accent-texte: #FFFFFF;
+    --ok: #17794A; --surveiller: #8A6100; --reparer: #B04A12; --urgent: #CC2E2E; --danger: #C42B2B;
+    --ok-fond: #E5F5EC; --surveiller-fond: #FBF1D9; --reparer-fond: #FCE9DD; --urgent-fond: #FBE3E3;
+    --ombre: 0 10px 30px rgba(20, 30, 40, .16);
+  }
+
 
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
@@ -244,7 +252,7 @@ select { font: inherit; color: var(--texte); background: var(--surface-2); borde
 
 /* ---------- onglets ---------- */
 .onglets {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; display: grid; grid-template-columns: 1fr 1fr;
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; display: grid; grid-template-columns: repeat(3, 1fr);
   background: var(--surface); border-top: 1px solid var(--trait); padding-bottom: env(safe-area-inset-bottom);
 }
 .onglets button {
@@ -276,6 +284,24 @@ select { font: inherit; color: var(--texte); background: var(--surface-2); borde
 }
 .toast.erreur { background: var(--danger); color: #fff; }
 
+/* ---------- garage ---------- */
+.choix.voitures { flex-wrap: wrap; margin-bottom: 14px; }
+.dl-voiture { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0 0 4px; }
+.dl-voiture dt { color: var(--doux); } .dl-voiture dd { margin: 0; }
+.entretien { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.entretien li { background: var(--surface); border: 1px solid var(--trait); border-radius: var(--r); padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
+.entretien .ligne1 { display: flex; justify-content: space-between; gap: 10px; align-items: center; }
+.entretien .note { margin: 0; }
+.boutons-ligne { display: flex; gap: 8px; flex-wrap: wrap; }
+.champ { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; font-size: .92rem; color: var(--doux); }
+.champ input { font: inherit; font-size: 1rem; color: var(--texte); background: var(--surface-2); border: 1px solid var(--trait); border-radius: 10px; padding: 10px 12px; }
+.rappel { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: var(--surveiller-fond); color: var(--texte); font-size: .92rem; }
+.rappel ul { margin: 4px 0 6px; padding-left: 18px; }
+.lien { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; text-decoration: underline; }
+.direct-pastille { font-size: .75rem; font-weight: 700; color: var(--accent); border: 1px solid var(--accent); border-radius: 99px; padding: 2px 8px; vertical-align: middle; }
+#ratesCarte .bouton { margin-top: 12px; }
+#impression { display: none; }
+
 /* ---------- impression / PDF du rapport ---------- */
 @media print {
   :root { --fond: #fff; --surface: #fff; --surface-2: #f2f3f5; --trait: #d5d9de; --texte: #111; --doux: #4a5560;
@@ -288,9 +314,17 @@ select { font: inherit; color: var(--texte); background: var(--surface-2); borde
   .carte, .code, .chiffre, .verdict { break-inside: avoid; }
   .code > button { padding: 10px 10px 6px 0; }
   .detail { padding-bottom: 10px; }
+  body.impression-garage > *:not(#impression) { display: none !important; }
+  body.impression-garage #impression { display: block !important; font-size: 11pt; }
+  #impression table { width: 100%; border-collapse: collapse; margin: 6px 0 14px; }
+  #impression th, #impression td { text-align: left; border-bottom: 1px solid #ccc; padding: 5px 6px; vertical-align: top; }
   body.impression .rapport::before { content: "Voyant : diagnostic de la voiture"; display: block; font-size: 16pt; font-weight: 700; margin-bottom: 6px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+.entretien .pastille { font-size: .82rem; font-weight: 700; white-space: nowrap; padding: 3px 10px; border-radius: 99px; background: var(--surface-2); color: var(--doux); }
+.entretien .pastille.c0 { background: var(--ok-fond); color: var(--ok); }
+.entretien .pastille.c1 { background: var(--surveiller-fond); color: var(--surveiller); }
+.entretien .pastille.c3 { background: var(--urgent-fond); color: var(--urgent); }
