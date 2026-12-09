@@ -21,8 +21,8 @@ Norme OBD commune à toutes les voitures (essence depuis 2001, diesel depuis 200
 - Verdict en 5 niveaux : Tout va bien, À surveiller, À faire réparer, Urgent, Arrête le moteur.
 - Explications en français (`js/codes.js`) : titre, gravité, causes probables, que faire. Il y a 282 fiches, dont les ratés d'allumage, le mélange, le catalyseur, les sondes lambda, la distribution, les capteurs, le turbo, l'EGR, le FAP, le préchauffage, le réseau, l'AdBlue, les capteurs NOx, et les batteries hybrides et électriques. Les autres codes gardent la description de la norme, en anglais (`data/codes-en.json`, base Wal33D/dtc-database, licence MIT).
 - **Autres calculateurs** (voitures en CAN 11 bits, en général depuis 2008), en lecture seule. Le module est `js/calculateurs.js`.
-  - Les adresses par marque viennent de `data/calculateurs.json` (base OBDb, licence CC BY-SA 4.0, reprise d'OBD iCar Pro). Il y a 84 marques. Pour une marque inconnue, l'appli essaie les adresses communes à au moins 3 constructeurs.
-  - Lecture UDS `19 02 FF`, sinon KWP `18 02 FF 00` ou `17 FF 00`. Le type de panne est traduit en français (norme SAE J2012).
+  - Les adresses par marque viennent de `data/calculateurs.json` (base OBDb, licence CC BY-SA 4.0, reprise d'OBD iCar Pro). Il y a 85 marques. Pour une marque inconnue, l'appli essaie les adresses communes à au moins 3 constructeurs.
+  - Lecture UDS `19 02 AF` (comme DDT4all avec un ELM327 : seulement les défauts présents, en attente, confirmés ou avec voyant ; réponse plus courte, moins de trames mélangées), `19 02 FF` si le calculateur refuse ce masque, sinon KWP `18 02 FF 00` ou `17 FF 00`. Le type de panne est traduit en français (norme SAE J2012).
   - La gravité et le conseil dépendent du calculateur : airbag, ABS / ESP, direction, boîte…
 - Codes propres aux marques : `data/marques/*.json`, 32 marques, avec Seat, Škoda et Cupra rattachées à Volkswagen, etc. Il n'y en a pas pour Renault ni PSA.
 - **Contrôle technique** : Prêt, À vérifier ou Pas prêt, d'après le voyant moteur, les défauts airbag et ABS, et les tests antipollution.
@@ -63,6 +63,7 @@ Module `js/garage.js`. Tout est gardé dans `localStorage`, sous la clé `voyant
 ## Onglet Valise (calculateur par calculateur)
 - Liste des calculateurs de la marque et du modèle, bouton « Chercher ceux qui répondent ».
 - Pour chacun : identification (références, versions), défauts avec effacement confirmé, valeurs constructeur en lecture seule (base OBDb, choix du modèle et de l'année, lecture en direct).
+- « L'essentiel » : seulement les valeurs les plus utiles (températures d'embrayage et d'huile, points de léchage, launch control, suralimentation, état de santé de batterie, entretien), lues en quelques secondes. Sur la boîte EDC d'une Clio 4 : 12 demandes au lieu de 148.
 - Tests d'actionneurs sur le boîtier habitacle Renault / Dacia (T4 : Clio 4, Captur 1… ; C1A : Clio 5, Sandero 3…) : feux, portes, vitres, essuie-glaces, dégivrage, témoins. Boîtier identifié avant tout envoi, confirmation si la version n'est pas vérifiée, arrêt automatique, bouton « Tout arrêter ». Pas de démarreur, de super-condamnation ni d'alimentation forcée.
 - Boîtier T4 : états en direct (portes, verrouillage, commodos, pédales, batterie, pression et température des pneus), animations lumineuses (tout s'éteint à la fin ; celles qui verrouillent demandent confirmation).
 - Tableau de bord Renault (743 → 763) : témoins, aiguilles, écran, sons, éclairage. Identifié avant (fournisseur GK5 ou ANC, logiciel 0062), arrêt automatique.
@@ -103,8 +104,11 @@ GitHub Pages : https://theotrocellier-hub.github.io/voyant/
 - Pas de fonction serveur.
 - L'ancienne adresse voyant-diagnostic.netlify.app renvoie vers la nouvelle.
 
+## Données constructeur (mise à jour)
+`scripts/donnees/` : `telecharger-obdb.sh` télécharge tous les dépôts OBDb, `construire-obdb.py` et `construire-carrosserie.py` (repris d'OBD iCar Pro) préparent `public/data/obdb/` et `public/data/calculateurs.json`. Les noms de mesures sont traduits en français : liste intégrée, puis `traductions.json` (1 078 noms Renault, « # » = un nombre). Le mode d'emploi est en tête de `construire-obdb.py`. Dernière mise à jour : 9 décembre 2026 (643 modèles avec données, 85 marques).
+
 ## Licences des données
-- `data/calculateurs.json` et `data/obdb/` : OBDb (github.com/OBDb), licence CC BY-SA 4.0.
+- `data/calculateurs.json` et `data/obdb/` : OBDb (github.com/OBDb), licence CC BY-SA 4.0. Noms traduits en français par Voyant.
 - `data/codes-en.json` et `data/marques/` : Wal33D/dtc-database, licence MIT.
 
 Détails dans `public/data/LICENCES.md`.

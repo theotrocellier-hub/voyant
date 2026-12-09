@@ -193,6 +193,27 @@ console.log('\nextrait du journal :\n' + log.filter(l => l.startsWith('#')).join
   await k.fermer();
 }
 
+// recherches : défauts en 19 02 AF (repli FF), base OBDb à jour et traduite, « l'essentiel » de la boîte EDC
+{
+  const C = await import(R + 'calculateurs.js'), V = await import(R + 'valise.js');
+  const faux = refuse => ({ envoyes: [], async demander(q){ this.envoyes.push(q); return q === '1902AF' && refuse ? { refus: 0x31 } : { ok: [0x59, 0x02, 0xFF] }; } });
+  const f1 = faux(false), f2 = faux(true);
+  ok((await C.demanderDefautsUds(f1)).q === '1902AF' && f1.envoyes.join() === '1902AF', 'défauts UDS : masque AF (comme DDT4all)');
+  ok((await C.demanderDefautsUds(f2)).q === '1902FF' && f2.envoyes.join() === '1902AF,1902FF', 'masque AF refusé : on revient à FF');
+  const idx = JSON.parse(await readFile(new URL('../public/data/obdb/index.json', import.meta.url)));
+  ok(idx.Renault.m.some(m => m[0] === 'R 5 E Tech' && m[1]) && idx.Skoda.m.some(m => m[0] === 'Karoq' && m[1]), 'base OBDb à jour : Renault 5 E-Tech, Skoda Karoq');
+  const liste = await V.calculateursValise('Renault', 'Renault-Clio', 2016), edc = liste.find(c => c.tx === '7E1');
+  const noms = new Set(edc.mesures.flatMap(m => m.s.map(s => s.n)));
+  ok(noms.has('Température embrayage 1') && noms.has('Point de léchage embrayage 2') && noms.has('Nombre de launch control'), 'boîte EDC : noms en français');
+  const ess = V.essentiels(edc);
+  ok(ess.length > 3 && ess.length < 20, `l'essentiel de la boîte EDC : ${ess.length} demandes sur ${edc.mesures.length}`);
+  await v.retablir();
+  const cal = new V.Calculateur(v, edc), lus = [];
+  for (const m of ess) for (const x of await cal.lire(m) || []) if (V.ESSENTIEL.test(x.n)) lus.push(x);
+  await cal.terminer();
+  ok(lus.some(x => x.n === 'Température embrayage 1' && x.v === '90'), 'température embrayage 1 lue : ' + lus.filter(x => /embrayage/.test(x.n)).map(x => x.n + ' = ' + x.v).join(', '));
+}
+
 // autres marques : CAN 29 bits, boîtiers habitacle, ligne K
 {
   const V = await import(R + 'valise.js'), C = await import(R + 'calculateurs.js'), K = await import(R + 'kline.js');

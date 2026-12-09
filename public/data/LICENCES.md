@@ -2,7 +2,7 @@
 
 ## data/calculateurs.json et data/obdb/ : OBDb
 Adresses des calculateurs par marque, tirées des définitions [OBDb](https://github.com/OBDb).
-Licence [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Ce fichier en est une version allégée et reste sous la même licence.
+Licence [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Ces fichiers en sont une version allégée, avec les noms de mesures traduits en français, et restent sous la même licence. Données téléchargées le 9 décembre 2026.
 
 ## data/codes-en.json et data/marques/*.json : Wal33D/dtc-database
 Descriptions des codes défaut en anglais, tirées de [Wal33D/dtc-database](https://github.com/Wal33D/dtc-database).

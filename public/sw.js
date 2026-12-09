@@ -1,5 +1,5 @@
 // Réseau d'abord (toujours la dernière version), cache en secours pour marcher sans connexion dans un parking souterrain.
-const CACHE = 'voyant-v12';
+const CACHE = 'voyant-v13';
 const FICHIERS = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/obd.js', 'js/codes.js', 'js/demo.js', 'js/marques.js', 'js/options.js',
   'js/calculateurs.js', 'js/anim3d.js', 'js/garage.js', 'js/valise.js', 'js/kline.js', 'data/codes-en.json', 'data/calculateurs.json', 'manifest.webmanifest', 'icons/icone.svg', 'icons/icone-192.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FICHIERS)).then(() => self.skipWaiting())); });
