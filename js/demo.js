@@ -97,6 +97,9 @@ export class TransportDemo {
     return r;
   }
   constructeur(c){
+    // boîte EDC (7E1) : températures des embrayages (×4) et de l'huile de boîte (+40), réalistes
+    const edc = this.entete === '7E1' && { '222316': '0168', '222317': '0154', '221121': '7D' }[c];
+    if (edc) return '62' + c.slice(2) + edc;
     if (/^22F1/.test(c)) return multi('62' + c.slice(2) + ascii({ F187: '8201234567', F18A: 'DEMO', F191: '8200987654', F189: '1.4.2', F197: 'VOYANT DEMO' }[c.slice(2)] || 'D' + c.slice(4)));
     let h = 2166136261; for (const ch of this.entete + c){ h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619) >>> 0; }
     const o = [];
@@ -118,7 +121,7 @@ export class TransportDemo {
     if (this.entete === '7E0' && /^(10|14|19|22|2E|3E)/.test(c)) return this.moteurUds(c);
     if (this.entete === '740') return this.abs(c);
     if (this.entete === '7E1' || this.entete === '752' || this.entete === '742' || this.entete === '744')
-      return c === '1902FF' ? '5902FF' : c.startsWith('14') ? '54' : '7F' + c.slice(0, 2) + '11'; // boîte, airbag, direction, clim : sans défaut
+      return /^1902(FF|AF)$/.test(c) ? '5902FF' : c.startsWith('14') ? '54' : '7F' + c.slice(0, 2) + '11'; // boîte, airbag, direction, clim : sans défaut
     if (this.entete !== '7DF' && this.entete !== '7E0') return 'NO DATA';
     return this.obd(c);
   }
@@ -165,7 +168,7 @@ export class TransportDemo {
 
   // ABS / ESP (UDS)
   abs(c){
-    if (c === '1902FF') return multi('5902FF' + this.dtcAbs.map(d => d.map(o => hex(o)).join('')).join(''));
+    if (/^1902(FF|AF)$/.test(c)) return multi('5902FF' + this.dtcAbs.map(d => d.map(o => hex(o)).join('')).join(''));
     if (c === '14FFFFFF'){ // le capteur est vraiment abîmé : le défaut revient quelques secondes après l'effacement
       const avant = this.dtcAbs; this.dtcAbs = [];
       if (avant.length) setTimeout(() => { this.dtcAbs = avant; }, 3000);
@@ -176,7 +179,7 @@ export class TransportDemo {
 
   // boîtier habitacle T4 (Visteon, diag 12, logiciel 0016)
   habitacle(c){
-    if (c === '1902FF') return '7F1911';
+    if (/^1902(FF|AF)$/.test(c)) return '7F1911';
     if (c === '1802FF00') return '7F1811';
     if (c === '17FF00') return multi('57' + hex(this.dtcUch.length) + this.dtcUch.map(d => d.map(o => hex(o)).join('')).join(''));
     if (c === '14FF00'){ this.dtcUch = []; return '54FF00'; }
@@ -204,7 +207,7 @@ export class TransportDemo {
 
   // compteur (GK5, diag 16, logiciel 0062)
   compteur(c){
-    if (c === '1902FF') return '5902FF';
+    if (/^1902(FF|AF)$/.test(c)) return '5902FF';
     const s = this.sessionUds('clu', c); if (s) return s;
     if (!this.session.clu) return '7F' + c.slice(0, 2) + '7F';
     if (c === '2180') return multi('6180' + '8200A41B07' + hex(16) + ascii('GK5') + '0A0B0C0D0E' + '0062' + '0003');
@@ -219,7 +222,7 @@ export class TransportDemo {
   // calculateur moteur EMS d'une Clio 4 : pas de réglage Stop & Start 29F5 (il est dans le boîtier habitacle)
   moteurUds(c){
     if (this.uds){
-      if (c === '1902FF') return multi('5902FF' + this.dtcUds.map(d => d.map(o => hex(o)).join('')).join(''));
+      if (/^1902(FF|AF)$/.test(c)) return multi('5902FF' + this.dtcUds.map(d => d.map(o => hex(o)).join('')).join(''));
       if (c === '14FFFFFF'){ this.dtcUds = []; return '54'; }
       if (c === '22F190') return multi('62F190' + ascii('VF15RRL0H49123456'));
     }

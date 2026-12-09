@@ -7,7 +7,7 @@
 //    les tests risqués (démarreur, super-condamnation, alimentations forcées, chauffage électrique) ne sont pas proposés.
 
 import { decouper, pause } from './obd.js';
-import { cibles, decoder, confirmer, famille, NOTES } from './calculateurs.js';
+import { cibles, decoder, confirmer, famille, NOTES, demanderDefautsUds } from './calculateurs.js';
 import { identRenault, T4_FOURNISSEURS, T4_VERIFIES, NRC } from './options.js';
 import { LigneK, ligneKPossible } from './kline.js';
 
@@ -131,6 +131,13 @@ export async function calculateursValise(marque, fichierModele, annee){
   return liste;
 }
 
+// valeurs les plus utiles, lues en quelques secondes au lieu de toutes (148 demandes pour la boîte EDC d'une Clio) :
+// températures d'embrayage et d'huile, points de léchage, launch control, usure, suralimentation, batterie, entretien
+export const ESSENTIEL = new RegExp('^(Température (embrayage|d\'embrayage|d\'huile|huile de boîte|liquide de refroidissement|d\'eau$|du calculateur$|de l\'onduleur$|moyenne de la batterie)'
+  + '|Point de léchage|Usure embrayage|Nombre de launch control|Compteur d\'usure|Pression de suralimentation( réelle)?$|Pression d\'huile( moteur)?$'
+  + '|État de santé(?! de la cellule)|État de charge|Kilomètres restants|Jours restants|Distance avant (vidange|révision)|Charge en suie|Masse de suie|Suies dans|Tension batterie)', 'i');
+export const essentiels = c => c.mesures.filter(m => m.s.some(s => ESSENTIEL.test(s.n)));
+
 // ---------- dialogue avec un calculateur ----------
 const IDENT_UDS = [['F187', 'Référence pièce'], ['F18A', 'Fournisseur'], ['F191', 'Référence matériel'], ['F189', 'Version logiciel'],
   ['F194', 'Logiciel fournisseur'], ['F195', 'Version logiciel fournisseur'], ['F197', 'Nom du système'], ['F18C', 'Numéro de série'], ['F18B', 'Date de fabrication']];
@@ -171,7 +178,8 @@ export class Calculateur {
     return [];
   }
   async defauts(){
-    let r = await this.demander('1902FF', 2500), type = this.c.maison ? 'bmw' : 'uds';
+    await this.ici();
+    let { r, q: qUds } = await demanderDefautsUds(this.v, 2500), type = this.c.maison ? 'bmw' : 'uds';
     if (!r) throw new Error('Ce calculateur ne répond pas (absent de cette voiture, ou contact coupé).');
     if (!r.ok && !this.c.maison){
       for (const [q, t] of [['1802FF00', 'kwp'], ['17FF00', 'kwp']]){ const k = await this.demander(q, 2500); if (k?.ok){ r = k; type = t; break; } }
@@ -179,7 +187,7 @@ export class Calculateur {
     if (!r.ok) throw new Error('Lecture des défauts refusée : ' + refus(r.refus) + '.');
     this.type = type;
     const codes = decoder(r.ok, type);
-    return codes.length ? confirmer(this.v, this.c, type === 'kwp' ? (r.ok[0] === 0x58 ? '1802FF00' : '17FF00') : '1902FF', type, codes) : codes;
+    return codes.length ? confirmer(this.v, this.c, type === 'kwp' ? (r.ok[0] === 0x58 ? '1802FF00' : '17FF00') : qUds, type, codes) : codes;
   }
   async effacer(){
     const r = await this.demander(this.type === 'kwp' ? '14FF00' : '14FFFFFF', 5000);
@@ -560,17 +568,19 @@ export function monterValise({ etat, occuper, feuille, toast, fiche, journal }){
       ${ui.codes ? (ui.codes.length ? `<ul class="liste">${ui.codes.map(d => {
         return `<li><span><b class="mono">${esc(d.code)}</b> ${esc(d.titre || 'Défaut')}</span><span class="v">${esc(d.statuts.map(s => ({ present: 'Présent', memorise: 'Mémorisé', attente: 'En attente' }[s])).join(', '))}</span></li>`; }).join('')}</ul>
         <button class="bouton large" type="button" data-v="effacer"${occ ? ' disabled' : ''}><svg><use href="#i-gomme"/></svg>Effacer les défauts de ce calculateur</button>` : '<p class="pret">Aucun défaut.</p>') : ''}</section>`);
-    const n = nbMesures(c);
+    const n = nbMesures(c), ne = essentiels(c).length;
     if (n){
       const groupes = {};
       for (const x of ui.valeurs || []) (groupes[x.g] ||= []).push(x);
       parts.push(`<section class="carte"><div class="titre-ligne"><h2>Valeurs constructeur</h2>
         ${ui.valeurs?.length ? `<button class="bouton petit" type="button" data-v="direct" aria-pressed="${ui.direct}">${ui.direct ? 'Arrêter' : 'En direct'}</button>` : ''}</div>
-        <p class="note">${n} valeur${n > 1 ? 's' : ''} connue${n > 1 ? 's' : ''} pour ce calculateur. Lecture seule.</p>
+        <p class="note">${n} valeur${n > 1 ? 's' : ''} connue${n > 1 ? 's' : ''} pour ce calculateur. Lecture seule.${ui.valeurs && ui.essentiel ? ' Affichage : l\'essentiel.' : ''}</p>
         ${ui.valeurs ? (ui.valeurs.length ? Object.entries(groupes).map(([g, l]) => `<h3 class="sous-titre">${esc(GROUPES[g] || g)}</h3>
           <dl class="valeurs">${l.map(x => `<dt>${esc(x.n)}</dt><dd>${esc(x.v)}${x.u ? ' ' + esc(x.u) : ''}</dd>`).join('')}</dl>`).join('')
           : '<p class="note">Aucune valeur lue : ce calculateur ne répond pas à ces demandes (autre modèle ou autre année ?).</p>') : ''}
-        ${ui.direct ? '' : `<button class="bouton large" type="button" data-v="valeurs"${occ ? ' disabled' : ''}>${ui.valeurs ? 'Relire les valeurs' : 'Lire les valeurs'}</button>`}</section>`);
+        ${ui.direct ? '' : (ne ? `<div class="boutons"><button class="bouton principal" type="button" data-v="valeurs" data-ess="1"${occ ? ' disabled' : ''}>L'essentiel (${ne})</button>
+          <button class="bouton" type="button" data-v="valeurs"${occ ? ' disabled' : ''}>Tout lire</button></div>`
+          : `<button class="bouton large" type="button" data-v="valeurs"${occ ? ' disabled' : ''}>${ui.valeurs ? 'Relire les valeurs' : 'Lire les valeurs'}</button>`)}</section>`);
     }
     if (actionneursPossibles(marque, c)){
       const A = ui.actInfo;
@@ -663,13 +673,14 @@ export function monterValise({ etat, occuper, feuille, toast, fiche, journal }){
       return travail(async () => { try { calc.type = ui.type; await calc.effacer(); ui.codes = await avecTitres(await calc.defauts()); toast('Défauts effacés.'); } finally { await calc.terminer(); } });
     }
     if (a === 'valeurs') return travail(async () => {
-      const res = new Map();
+      const res = new Map(), ess = b.dataset.ess === '1';
+      ui.essentiel = ess;
       try {
         let rien = 0;
-        for (const cmd of c.mesures){
+        for (const cmd of ess ? essentiels(c) : c.mesures){
           const l = await calc.lire(cmd);
           if (l === null && ++rien >= 3 && !res.size) throw new Error('Ce calculateur ne répond pas (absent de cette voiture, ou contact coupé).');
-          for (const x of l || []) res.set(x.n + x.g, { ...x, q: cmd.q });
+          for (const x of l || []) if (!ess || ESSENTIEL.test(x.n)) res.set(x.n + x.g, { ...x, q: cmd.q });
         }
       } finally { await calc.terminer(); }
       ui.valeurs = [...res.values()].sort((x, y) => (x.g || '').localeCompare(y.g || '') || x.n.localeCompare(y.n, 'fr'));
@@ -685,7 +696,7 @@ export function monterValise({ etat, occuper, feuille, toast, fiche, journal }){
           while (ui.direct && etat().v === v0){
             for (const cmd of ui.cmdsOk || []){
               if (!ui.direct) break;
-              for (const x of await calc.lire(cmd) || []){ const y = ui.valeurs.find(v => v.n === x.n && v.g === x.g); if (y) Object.assign(y, x); }
+              for (const x of await calc.lire(cmd) || []){ if (ui.essentiel && !ESSENTIEL.test(x.n)) continue; const y = ui.valeurs.find(v => v.n === x.n && v.g === x.g); if (y) Object.assign(y, x); }
             }
             afficher();
             await pause(300);

@@ -173,13 +173,25 @@ export async function confirmer(v, c, q, type, codes){
 }
 
 // interroge chaque calculateur ; renvoie ceux qui ont répondu, avec leurs défauts
+// Lecture des défauts UDS : 19 02 AF (comme DDT4all avec un boîtier ELM327) plutôt que 19 02 FF. Le masque AF ne demande
+// que les défauts présents, en attente, confirmés, apparus depuis l'effacement ou allumant le voyant : sans les défauts
+// « test pas encore fait » (bits 0x10 et 0x40), que beaucoup de calculateurs (Renault notamment) renvoient pour TOUS leurs
+// codes possibles. La réponse est bien plus courte : moins de trames, moins de risque de réponse tronquée ou mélangée.
+// Si le calculateur refuse ce masque, on revient à FF.
+export const MASQUE_UDS = '1902AF';
+export async function demanderDefautsUds(v, delai = 2500){
+  let r = await v.demander(MASQUE_UDS, delai);
+  if (r && !r.ok && [0x12, 0x13, 0x31].includes(r.refus)){ const r2 = await v.demander('1902FF', delai); if (r2) return { r: r2, q: '1902FF' }; }
+  return { r, q: MASQUE_UDS };
+}
+
 export async function lireCalculateurs(v, marque, progres = () => {}){
   const liste = await cibles(marque), trouves = [];
   try {
     for (const [i, c] of liste.entries()){
       progres(c.nom, i / liste.length);
       try { await v.adresser(c.tx, c.rx, c.ext, c); } catch { continue; }
-      let q = '1902FF', r = await v.demander(q, 1500), type = c.maison ? 'bmw' : 'uds';
+      let { r, q } = await demanderDefautsUds(v, 1500), type = c.maison ? 'bmw' : 'uds';
       if (!r) continue; // personne à cette adresse
       if (!r.ok && !c.maison){
         for (const [qk, t] of [['1802FF00', 'kwp'], ['17FF00', 'kwp']]){
@@ -199,7 +211,7 @@ export async function lireCalculateurs(v, marque, progres = () => {}){
 export async function lireMoteurUds(v){
   try {
     await v.adresser('7E0', '7E8');
-    const r = await v.demander('1902FF', 4000);
+    const { r } = await demanderDefautsUds(v, 4000);
     return r?.ok ? decoder(r.ok, 'uds') : null;
   } finally { await v.retablir(); }
 }
