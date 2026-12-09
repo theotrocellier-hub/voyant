@@ -44,7 +44,8 @@ Module `js/garage.js`. Tout est gardé dans `localStorage`, sous la clé `voyant
   - Les intervalles habituels sont réglables pour chaque voiture.
   - Rappels « Bientôt » ou « À faire » (moins de 1 500 km ou 30 jours), aussi affichés sur la carte de la voiture dans l'onglet Diagnostic.
 - **Historique par voiture**, exportable en PDF par la fenêtre d'impression.
-- **Thème** au choix : automatique, sombre ou clair (`data-theme` sur `<html>`).
+- **Thème** au choix : violet (par défaut : verre dépoli sur fond aux reflets violets), sombre, clair ou automatique (`data-theme` sur `<html>`, clé `voyant:theme`).
+- **Voiture 3D en vitrine** sur l'accueil et la carte de la voiture connectée : elle tourne seule et se fait pivoter au doigt. Elle ne tourne que lorsqu'elle est visible.
 - Animation 3D aussi pendant la lecture des options.
 - Partage du rapport en texte, **PDF** par la fenêtre d'impression (mise en page papier), valeurs en direct, historique local.
 - Bluetooth :

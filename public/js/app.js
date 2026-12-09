@@ -24,6 +24,13 @@ const S = { t: null, elm: null, v: null, demo: false, infos: null, rapport: null
   occupe: false, direct: false, boucle: null, reconnexion: false, journal: [] };
 
 const anim = new Scanner3D(document.getElementById('scan3d')), animOpt = new Scanner3D(document.getElementById('scan3dOpt'));
+// voiture 3D en vitrine (accueil et voiture connectée) : tourne seulement quand elle est à l'écran
+for (const id of ['vitrine3d', 'vitrinePret']){
+  const c = document.getElementById(id), sc = new Scanner3D(c);
+  if (c && 'IntersectionObserver' in window) new IntersectionObserver(([e]) => e.isIntersecting ? sc.demarrer({ vitrine: true }) : sc.arreter()).observe(c);
+  addEventListener('voyant:theme', () => { if (sc.raf || sc.fixe) sc.demarrer({ vitrine: true }); });
+}
+appliquerTheme(localStorage.getItem('voyant:theme') || 'violet');
 
 const STATUTS = {
   present: { nom: 'Présent', aide: 'Le défaut est là en ce moment.' },

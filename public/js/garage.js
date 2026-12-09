@@ -124,8 +124,8 @@ export function monterGarage({ feuille, toast, historique, iphone, imprimer, apr
       parts.push(`<div class="boutons-ligne"><button class="bouton petit discret" type="button" data-g="ajouter">Ajouter une voiture</button>
         <button class="bouton petit discret" type="button" data-g="supprimer">Retirer cette voiture</button></div>`);
     }
-    const theme = localStorage.getItem('voyant:theme') || 'auto';
-    parts.push(`<section class="bloc"><h2 class="titre-bloc">Apparence</h2><div class="choix" role="group" aria-label="Thème">${[['auto', 'Automatique'], ['sombre', 'Sombre'], ['clair', 'Clair']]
+    const theme = localStorage.getItem('voyant:theme') || 'violet';
+    parts.push(`<section class="bloc"><h2 class="titre-bloc">Apparence</h2><div class="choix" role="group" aria-label="Thème">${[['violet', 'Violet'], ['sombre', 'Sombre'], ['clair', 'Clair'], ['auto', 'Auto']]
       .map(([k, t]) => `<button type="button" data-g="theme" data-t="${k}" aria-pressed="${theme === k}">${t}</button>`).join('')}</div></section>`);
     zone.innerHTML = parts.join('');
   }
@@ -208,12 +208,13 @@ function htmlImpression(v, hist){
       : '<p>Aucun diagnostic enregistré.</p>'}`;
 }
 
-// thème : automatique (réglage du téléphone), sombre ou clair
-export function appliquerTheme(t){
-  if (t && t !== 'auto'){ localStorage.setItem('voyant:theme', t); document.documentElement.dataset.theme = t; }
-  else { localStorage.removeItem('voyant:theme'); delete document.documentElement.dataset.theme; }
-  const forcee = { sombre: '#0F1215', clair: '#F4F5F7' }[t];
+// thème : violet (par défaut), sombre, clair ou automatique (réglage du téléphone)
+export function appliquerTheme(t = 'violet'){
+  localStorage.setItem('voyant:theme', t);
+  if (t !== 'auto') document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
+  const forcee = { sombre: '#0F1215', clair: '#F4F5F7', violet: '#140C26' }[t];
   document.querySelectorAll('meta[name="theme-color"]').forEach(m => {
     m.content = forcee || (m.media.includes('light') ? '#F4F5F7' : '#0F1215');
   });
+  dispatchEvent(new Event('voyant:theme'));
 }
