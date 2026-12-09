@@ -18,15 +18,15 @@ const refus = c => c === -1 ? 'pas de réponse' : NRC[c] || 'code ' + hex2(c);
 
 // ---------- calculateurs Renault / Dacia (CAN 11 bits) ----------
 // Boîtier habitacle « T4 » (Clio 4, Captur 1, Twingo 3, Dacia 2012-2020) : Continental ou Visteon, diag 4 à 13
-const T4_FOURNISSEURS = { '001': 'Continental', '021': 'Visteon' };
-const T4_VERIFIES = ['4/001/1419', '4/001/1420', '5/001/1419', '5/001/1420', '6/001/1419', '6/021/1419', '7/001/1419', '8/001/1419',
+export const T4_FOURNISSEURS = { '001': 'Continental', '021': 'Visteon' };
+export const T4_VERIFIES = ['4/001/1419', '4/001/1420', '5/001/1419', '5/001/1420', '6/001/1419', '6/021/1419', '7/001/1419', '8/001/1419',
   '9/021/0002', '9/021/0003', '9/021/0004', '9/021/0005', '9/021/0006', '9/021/0007', '10/021/0008', '10/021/0010', '10/021/0011',
   '11/021/0013', '11/021/0014', '12/021/0015', '12/021/0016', '13/021/0017'];
 // Compteur X98 / X87 / X82 (Clio 4, Captur, Twingo 3, Dacia) : fournisseur GK5 ou ANC, logiciel 0062
 const COMPTEUR_DIAGS = [4, 8, 12, 16, 20, 24, 28, 32, 34];
 
 // identification Renault « 21 80 » : référence, version diag, fournisseur, matériel, logiciel
-function identRenault(b){
+export function identRenault(b){
   if (!b || b.length < 20) return null;
   return { ref: hexs(b.slice(2, 7)), diag: b[7], fournisseur: asc(b.slice(8, 11)), materiel: hexs(b.slice(11, 16)), logiciel: hexs(b.slice(16, 18)) };
 }

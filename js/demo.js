@@ -91,6 +91,20 @@ export class TransportDemo {
   liste(prefixe, codes){ return multi(prefixe + hex(codes.length) + codes.map(enc).join('')); }
 
   repondre(c){
+    const r = this.router(c);
+    // valise : les autres lectures constructeur (21 xx, 22 xxxx) reçoivent des valeurs de démonstration stables
+    if (/^7F(21|22)(11|12|31)$/.test(r) && /^(21[0-9A-F]{2}|22[0-9A-F]{4})$/.test(c) && this.entete !== '7DF') return this.constructeur(c);
+    return r;
+  }
+  constructeur(c){
+    if (/^22F1/.test(c)) return multi('62' + c.slice(2) + ascii({ F187: '8201234567', F18A: 'DEMO', F191: '8200987654', F189: '1.4.2', F197: 'VOYANT DEMO' }[c.slice(2)] || 'D' + c.slice(4)));
+    let h = 2166136261; for (const ch of this.entete + c){ h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619) >>> 0; }
+    const o = [];
+    for (let i = 0; i < 12; i++){ h = Math.imul(h ^ (h >>> 13), 0x5bd1e995) >>> 0; o.push(0x20 + (h & 0x5F)); }
+    o[1] = (o[1] + Math.floor(Date.now() / 700) % 4) & 0xFF; // un peu de mouvement en direct
+    return multi((c.startsWith('21') ? '61' : '62') + c.slice(2) + o.map(x => hex(x)).join(''));
+  }
+  router(c){
     if (c === 'ATZ' || c === 'ATI') return '\r\rELM327 v1.5';
     if (c === 'ATRV') return this.tension().toFixed(1) + 'V';
     if (c === 'ATDPN') return 'A6';
@@ -167,6 +181,7 @@ export class TransportDemo {
     if (!this.session.uch) return '7F' + c.slice(0, 2) + '7F';
     if (c === '2180') return multi('6180' + '8200FF3A12' + hex(12) + ascii('021') + '0102030405' + '0016' + '0001');
     if (c === '2200AD') return '6200AD' + hex(this.uch['00AD']);
+    if (/^30[0-9A-F]{4}/.test(c)) return '70' + c.slice(2, 6); // tests d'actionneurs : acceptés
     if (/^2E00AD[0-9A-F]{2}$/.test(c)){ this.uch['00AD'] = parseInt(c.slice(6), 16); return '6E00AD'; }
     const lire = c.match(/^21(1B|39|5E|5B)$/);
     if (lire) return '61' + lire[1] + hex(this.uch[lire[1]]) + '00';
