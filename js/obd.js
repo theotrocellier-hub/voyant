@@ -110,22 +110,41 @@ export class Elm {
   recevoir(d){
     this.tampon += d;
     const i = this.tampon.indexOf('>');
-    if (i >= 0 && this.attente){
-      const rep = this.tampon.slice(0, i);
-      this.tampon = this.tampon.slice(i + 1);
-      const a = this.attente; this.attente = null; clearTimeout(a.minuterie); a.resolve(rep);
-    }
+    if (i < 0) return;
+    const rep = this.tampon.slice(0, i);
+    this.tampon = this.tampon.slice(i + 1);
+    this.retard = false; // le boîtier a fini (même une réponse arrivée trop tard) : il est de nouveau prêt
+    if (this.attente){ const a = this.attente; this.attente = null; clearTimeout(a.minuterie); a.resolve(rep); }
+    else if (rep.trim()) this.journal('< (en retard, ignorée) ' + rep.replace(/[\r\n]+/g, ' | ').trim());
+    const f = this.surInvite; this.surInvite = null; f?.();
   }
+  // attend l'invite « > » du boîtier (au plus `ms`)
+  invite(ms){
+    if (!this.retard) return Promise.resolve();
+    return new Promise(r => { const m = setTimeout(() => { this.surInvite = null; r(); }, ms); this.surInvite = () => { clearTimeout(m); r(); }; });
+  }
+  // connexion perdue : plus rien ne part de cet objet (une nouvelle connexion en crée un autre)
+  tuer(){ this.mort = true; if (this.attente){ const a = this.attente; this.attente = null; clearTimeout(a.minuterie); a.resolve('ERROR connexion perdue'); } }
   envoyer(cmd, delai = 5000){
-    const lancer = () => new Promise(resolve => {
-      this.tampon = '';
-      this.attente = { resolve, minuterie: setTimeout(() => { this.attente = null; resolve('TIMEOUT'); }, delai) };
-      this.journal('> ' + cmd);
-      this.t.ecrire(cmd + '\r').catch(e => {
-        if (this.attente){ clearTimeout(this.attente.minuterie); this.attente = null; }
-        resolve('ERROR ' + e.message);
+    const lancer = async () => {
+      if (this.mort) return 'ERROR connexion perdue';
+      // réponse précédente pas encore finie (boîtier lent) : on la laisse finir au lieu de l'interrompre,
+      // sinon elle serait prise pour la réponse à cette commande-ci
+      if (this.retard){
+        await this.invite(1500);
+        if (this.retard && !this.mort){ this.t.ecrire('\r').catch(() => {}); await this.invite(1000); this.retard = false; }
+        if (this.mort) return 'ERROR connexion perdue';
+      }
+      return new Promise(resolve => {
+        this.tampon = '';
+        this.attente = { resolve, minuterie: setTimeout(() => { this.attente = null; this.retard = true; resolve('TIMEOUT'); }, delai) };
+        this.journal('> ' + cmd);
+        this.t.ecrire(cmd + '\r').catch(e => {
+          if (this.attente){ clearTimeout(this.attente.minuterie); this.attente = null; }
+          resolve('ERROR ' + (e?.message || e?.name || 'écriture impossible'));
+        });
       });
-    });
+    };
     const p = this.file.then(lancer);
     this.file = p.catch(() => {});
     return p.then(r => { this.journal('< ' + r.replace(/[\r\n]+/g, ' | ').trim()); return r; });
