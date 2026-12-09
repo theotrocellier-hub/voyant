@@ -7,8 +7,9 @@
 //    les tests risqués (démarreur, super-condamnation, alimentations forcées, chauffage électrique) ne sont pas proposés.
 
 import { decouper, pause } from './obd.js';
-import { cibles, decoder } from './calculateurs.js';
+import { cibles, decoder, confirmer, famille, NOTES } from './calculateurs.js';
 import { identRenault, T4_FOURNISSEURS, T4_VERIFIES, NRC } from './options.js';
+import { LigneK, ligneKPossible } from './kline.js';
 
 const hex2 = n => n.toString(16).toUpperCase().padStart(2, '0');
 const hexs = a => Array.from(a, hex2).join('');
@@ -95,24 +96,37 @@ export const GROUPES = { Engine: 'Moteur', Battery: 'Batterie', Transmission: 'B
   Suspension: 'Suspension', Windows: 'Vitres', Monitors: 'Moniteurs', Keys: 'Clés', '': 'Divers' };
 
 // ---------- calculateurs de la voiture ----------
-const rxDe = c => c.r || (parseInt(c.h, 16) + 8).toString(16).toUpperCase().padStart(3, '0');
-const cleCalc = (tx, rx, ext) => `${tx}|${rx}|${ext || ''}`;
+const rxDe = c => c.r || (c.h.length > 3 ? '' : (parseInt(c.h, 16) + 8).toString(16).toUpperCase().padStart(3, '0'));
+const cleCalc = (tx, rx, ext, c = {}) => `${tx}|${rx}|${ext || ''}|${c.tst || ''}|${c.pri || ''}`;
+// états de carrosserie par marque (portes, feux, ceintures…), base OBDb triée par OBD iCar Pro ; noms traduits en français
+const carrosserie = () => json('data/obdb/body.json').catch(() => null);
 // liste des calculateurs (adresses connues de la marque + celles de la base du modèle), avec leurs mesures constructeur
 export async function calculateursValise(marque, fichierModele, annee){
   const liste = [{ tx: '7E0', rx: '7E8', ext: '', id: '7E0', nom: 'Moteur' }, ...await cibles(marque)].map(c => ({ ...c, mesures: [] }));
-  const index = new Map(liste.map(c => [cleCalc(c.tx, c.rx, c.ext), c]));
-  if (fichierModele){
-    const f = await fichier(fichierModele), vus = new Set();
-    for (const c of f.c){
-      if (c.h.length !== 3 || c.h === '7DF' || !/^2[12]/.test(c.q) || !applicable(c, annee)) continue;
-      const rx = rxDe(c), k = cleCalc(c.h, rx, c.eax);
-      if (vus.has(k + c.q)) continue;
-      vus.add(k + c.q);
-      // même calculateur avec une autre adresse de réponse dans la base : on garde celle de la marque
-      let calc = index.get(k) || liste.find(x => x.tx === c.h && (x.ext || '') === (c.eax || ''));
-      if (!calc){ calc = { tx: c.h, rx, ext: c.eax || '', id: c.h + (c.eax ? '.' + c.eax : ''), nom: 'Calculateur ' + (c.eax || c.h), mesures: [] }; liste.push(calc); index.set(k, calc); }
-      calc.mesures.push(c);
+  const index = new Map(liste.map(c => [cleCalc(c.tx, c.rx, c.ext, c), c]));
+  const body = await carrosserie();
+  const fr = s => !body ? s : { ...s, n: body.fr[s.p + '|' + s.n] || body.fr[s.n] || s.n,
+    f: s.f.map ? { ...s.f, map: Object.fromEntries(Object.entries(s.f.map).map(([k, v]) => [k, body.map[v] || v])) } : s.f };
+  const vus = new Set();
+  const ajouter = c => {
+    if (c.proto || c.h.length < 3 || c.h.length > 4 || c.h === '7DF' || !/^2[12]/.test(c.q) || !applicable(c, annee)) return;
+    const rx = rxDe(c), k = cleCalc(c.h, rx, c.eax, c);
+    if (vus.has(k + c.q)) return;
+    vus.add(k + c.q);
+    // même calculateur avec une autre adresse de réponse dans la base : on garde celle de la marque
+    let calc = index.get(k) || (c.h.length === 3 && liste.find(x => x.tx === c.h && (x.ext || '') === (c.eax || '')));
+    if (!calc){
+      calc = { tx: c.h, rx, ext: c.eax || '', id: c.h + (c.eax ? '.' + c.eax : '') + (c.h.length > 3 && rx ? '/' + rx : ''), nom: 'Calculateur ' + (c.eax || c.h),
+        ...(c.tst ? { tst: c.tst } : {}), ...(c.pri ? { pri: c.pri } : {}), mesures: [] };
+      liste.push(calc); index.set(k, calc);
     }
+    calc.mesures.push({ ...c, s: c.s.map(fr) });
+  };
+  if (fichierModele) for (const c of (await fichier(fichierModele)).c) ajouter(c);
+  if (body && marque){
+    let l = body.makes[Object.keys(body.makes).find(k => norm(k) === norm(marque) || norm(marque).startsWith(norm(k) + ' ')) || ''];
+    for (let i = 0; typeof l === 'string' && i < 4; i++) l = body.makes[l];
+    if (Array.isArray(l)) for (const c of l) ajouter(c);
   }
   return liste;
 }
@@ -125,11 +139,13 @@ const texte = a => lisible(a) ? Array.from(a, c => c >= 0x20 && c < 0x7F ? Strin
 
 export class Calculateur {
   constructor(v, c, journal = () => {}){ this.v = v; this.c = c; this.journal = journal; this.session = null; }
-  async ici(c = this.c){ await this.v.adresser(c.tx || c.h, c.rx || rxDe(c), c.ext ?? c.eax ?? ''); }
+  async ici(c = this.c){ await this.v.adresser(c.tx || c.h, c.rx ?? rxDe(c), c.ext ?? c.eax ?? '', c); }
   async demander(req, delai = 2500){ await this.ici(); return this.v.demander(req, delai); }
   // répond-il ? (présence du calculateur)
-  async present(){
-    const r = await this.demander('3E00', 1200) || await this.demander('1003', 1500);
+  async present(marque = ''){
+    let r = await this.demander('3E00', 1200) || await this.demander('1003', 1500);
+    // anciens calculateurs KWP (Renault, Nissan, PSA) : ne répondent qu'après ouverture de leur session
+    if (!r && /^(renault|nissan|smart|psa)$/.test(famille(marque))){ r = await this.demander('10C0', 1500); if (r?.ok) await this.demander('1081', 1500); }
     return !!r;
   }
   async identifier(){
@@ -162,7 +178,8 @@ export class Calculateur {
     }
     if (!r.ok) throw new Error('Lecture des défauts refusée : ' + refus(r.refus) + '.');
     this.type = type;
-    return decoder(r.ok, type);
+    const codes = decoder(r.ok, type);
+    return codes.length ? confirmer(this.v, this.c, type === 'kwp' ? (r.ok[0] === 0x58 ? '1802FF00' : '17FF00') : '1902FF', type, codes) : codes;
   }
   async effacer(){
     const r = await this.demander(this.type === 'kwp' ? '14FF00' : '14FFFFFF', 5000);
@@ -201,6 +218,8 @@ const T4 = [
   { id: 0x06, n: 'Lunette arrière dégivrante', g: 'Essuie-glaces et dégivrage', hold: true, max: 30000 },
   { id: 0x12, n: 'Pare-brise chauffant côté conducteur', g: 'Essuie-glaces et dégivrage', hold: true, max: 20000 },
   { id: 0x13, n: 'Pare-brise chauffant côté passager', g: 'Essuie-glaces et dégivrage', hold: true, max: 20000 },
+  { id: 0x38, n: 'Pare-brise chauffant (tout)', g: 'Essuie-glaces et dégivrage', hold: true, max: 20000 },
+  { id: 0x17, p: '01', n: 'Autoriser les lève-vitres sans contact', g: 'Portes et vitres', hold: true, max: 60000 },
   { id: 0x04, n: 'Témoin de verrouillage', g: 'Témoins', hold: true },
   { id: 0x07, n: 'Témoin de lunette arrière', g: 'Témoins', hold: true },
 ];
@@ -213,6 +232,10 @@ const C1A = [
   { did: '6179', s: '80', n: 'Antibrouillard arrière', g: 'Éclairage', hold: true },
   { did: '6163', s: '80', n: 'Plafonnier', g: 'Éclairage', hold: true },
   { did: '6166', s: '80', n: 'Éclairage du coffre', g: 'Éclairage', hold: true },
+  { did: '6164', s: '80', n: 'Plafonnier avant', g: 'Éclairage', hold: true },
+  { did: '6165', s: '80', n: 'Plafonnier arrière', g: 'Éclairage', hold: true },
+  { did: '6162', s: '06', n: 'Éclairage d\'ambiance', g: 'Éclairage', hold: true },
+  { did: '6063', s: '80', n: 'Lave-projecteurs', g: 'Essuie-glaces et dégivrage', hold: true, max: 1500 },
   { did: '4027', s: '80', n: 'Verrouiller les portes', g: 'Portes et vitres', confirm: 'Garde les clés sur toi.' },
   { did: '4027', s: '00', n: 'Déverrouiller les portes', g: 'Portes et vitres' },
   { did: '402A', s: '00', n: 'Déverrouiller la porte conducteur', g: 'Portes et vitres' },
@@ -233,6 +256,50 @@ const C1A = [
 T4.forEach((c, i) => { c.k = 't' + i; c.cle ||= c.k; });
 C1A.forEach((c, i) => { c.k = 'c' + i; c.cle ||= c.k; });
 const C1A_DIAGS = [90, 91, 144, 145, 148, 152];
+
+// États en direct du boîtier T4 (lecture seule). Positions des bits : base DDT « T4_VS_BCM SW13 diag 5 », reprise d'iCar Pro.
+// [requête, octet (1 = premier), décalage depuis le bit de poids fort, nom]
+const T4_ETATS = [
+  ['Portes', [['2121', 3, 0, 'Porte conducteur ouverte'], ['2121', 3, 1, 'Porte passager ouverte'], ['2121', 3, 2, 'Porte arrière gauche ouverte'],
+    ['2121', 3, 3, 'Porte arrière droite ouverte'], ['2121', 3, 4, 'Coffre ouvert'], ['212B', 5, 0, 'Capot ouvert'],
+    ['2125', 3, 0, 'Conducteur verrouillé'], ['2125', 3, 1, 'Passager verrouillé'], ['2125', 3, 2, 'Arrière gauche verrouillé'],
+    ['2125', 3, 3, 'Arrière droit verrouillé'], ['2125', 3, 4, 'Coffre verrouillé'], ['2125', 4, 0, 'Super-condamnation'],
+    ['2125', 5, 0, 'Sécurité enfants arrière gauche'], ['2125', 5, 1, 'Sécurité enfants arrière droite'],
+    ['2121', 5, 2, 'Bouton de verrouillage'], ['2121', 5, 0, 'Bouton du coffre'], ['2121', 11, 0, 'Témoin de verrouillage']]],
+  ['Éclairage', [['211D', 3, 0, 'Commodo : position'], ['211D', 3, 1, 'Commodo : croisement'], ['211D', 3, 2, 'Commodo : route'],
+    ['211D', 3, 3, 'Commodo : antibrouillard avant'], ['211D', 3, 4, 'Commodo : antibrouillard arrière'],
+    ['215A', 3, 2, 'Commodo : clignotant gauche'], ['215A', 3, 1, 'Commodo : clignotant droit'], ['215A', 3, 3, 'Bouton des warnings'],
+    ['215A', 3, 5, 'Clignotant gauche allumé'], ['215A', 3, 6, 'Clignotant droit allumé'], ['212C', 3, 2, 'Feux stop allumés'], ['2111', 3, 0, 'Plafonnier allumé']]],
+  ['Essuyage et dégivrage', [['214A', 3, 0, 'Lave-glace avant'], ['214A', 3, 2, 'Commodo : essuie-glace arrière'], ['214A', 3, 4, 'Lave-glace arrière'],
+    ['214A', 3, 1, 'Essuie-glace avant au repos'], ['214A', 3, 3, 'Essuie-glace arrière au repos'],
+    ['214A', 6, 0, 'Essuie-glace avant en marche'], ['214A', 6, 1, 'Essuie-glace arrière en marche'],
+    ['2114', 3, 0, 'Bouton de lunette arrière'], ['2114', 3, 4, 'Lunette arrière en chauffe']]],
+  ['Conduite', [['212C', 3, 0, 'Pédale de frein (contact 1)'], ['212C', 3, 1, 'Pédale de frein (contact 2)'],
+    ['212A', 3, 0, 'Embrayage enfoncé à fond'], ['212A', 3, 1, 'Embrayage enfoncé (début)'], ['214B', 3, 1, 'Marche arrière']]],
+];
+const T4_ETATS_REQ = ['2121', '2125', '211D', '215A', '214A', '2114', '212C', '212A', '214B', '212B', '2111', '210C', '2174'];
+const bit = (b, octet, dec) => b && b.length >= octet ? (b[octet - 1] & (0x80 >> dec) ? 1 : 0) : null;
+
+// Animations lumineuses sur le boîtier T4 (reprises d'iCar Pro) : clignotants, feux stop, plafonnier, témoins, verrouillage.
+const K4 = { G: 'G', D: 'D', B: 'B', STOP: 0x25, PLAF: 0x21, TV: 0x04, TL: 0x07, LOCK: 'LOCK', UNLOCK: 'UNLOCK' };
+const pas = (ids, s) => ({ ids, s });
+export const ANIMATIONS = [
+  { n: 'Discothèque', d: 'Clignotants, feux stop, plafonnier et témoins en folie', repeat: 6, steps: [
+    pas([K4.G, K4.PLAF], 0.35), pas([K4.D, K4.STOP], 0.35), pas([K4.B, K4.TV], 0.35), pas([K4.PLAF, K4.STOP, K4.TL], 0.35), pas([], 0.25)] },
+  { n: 'Clin d\'œil', d: 'La voiture fait un clin d\'œil', repeat: 2, steps: [pas([K4.G], 0.5), pas([], 0.3), pas([K4.G], 0.5), pas([], 0.8)] },
+  { n: 'Alerte', d: 'Warnings et feux stop en rafale', repeat: 10, steps: [pas([K4.B, K4.STOP], 0.3), pas([], 0.3)] },
+  { n: 'Ping-pong', d: 'Les clignotants se renvoient la balle', repeat: 8, steps: [pas([K4.G], 0.45), pas([K4.D], 0.45)] },
+  { n: 'Chenillard', d: 'Chaque lumière à tour de rôle', repeat: 4, steps: [K4.G, K4.PLAF, K4.D, K4.STOP, K4.TV].map(k => pas([k], 0.35)).concat([pas([], 0.2)]) },
+  { n: 'Freinage d\'urgence', d: 'Feux stop qui flashent puis warnings', repeat: 1, steps: [
+    ...Array.from({ length: 6 }, () => [pas([K4.STOP], 0.15), pas([], 0.15)]).flat(), pas([K4.STOP, K4.B], 2.5), pas([], 0.3)] },
+  { n: 'Plafonnier fou', d: 'L\'habitacle s\'allume et s\'éteint', repeat: 6, steps: [pas([K4.PLAF], 0.3), pas([], 0.3), pas([K4.PLAF, K4.TV], 0.5), pas([], 0.3)] },
+  { n: 'Clac clac', d: 'Verrouille et déverrouille en rythme', repeat: 2, confirm: 'Les portes vont se verrouiller puis se déverrouiller : garde les clés sur toi.',
+    steps: [pas([K4.LOCK, K4.TV, K4.B], 1.0), pas([K4.UNLOCK], 1.0)] },
+  { n: 'Bienvenue', d: 'Déverrouille, plafonnier et warnings qui saluent', repeat: 1, steps: [
+    pas([K4.UNLOCK, K4.PLAF], 0.6), pas([K4.B, K4.PLAF], 0.5), pas([K4.PLAF], 0.4), pas([K4.B, K4.PLAF], 0.5), pas([K4.PLAF], 2), pas([], 0.3)] },
+  { n: 'Bonne nuit', d: 'Les lumières s\'éteignent une à une, puis ça verrouille', repeat: 1, confirm: 'À la fin, les portes se verrouillent : garde les clés sur toi.', steps: [
+    pas([K4.PLAF, K4.STOP, K4.B, K4.TL], 1.2), pas([K4.PLAF, K4.STOP, K4.TL], 0.8), pas([K4.PLAF, K4.TL], 0.8), pas([K4.PLAF], 0.8), pas([], 0.4), pas([K4.LOCK, K4.TV], 1.2)] },
+];
 export const actionneursPossibles = (marque, c) => c.tx === '745' && !c.ext && /^(renault|dacia)/.test(norm(marque));
 
 export class Actionneurs {
@@ -303,12 +370,115 @@ export class Actionneurs {
     await this.demander(this.famille === 'T4' ? '30' + hex2(c.id) + '11' : '2F' + c.did + '00', 3000).catch(() => {});
   }
   async toutArreter(){ for (const k of [...this.on.keys()]) await this.arreter(k); }
+
+  // états en direct (T4) → { groupes: [[nom, [[libellé, 0|1]]]], valeurs: [[libellé, texte]] } ou null
+  async etats(){
+    if (this.famille !== 'T4') return null;
+    const r = {};
+    for (const q of T4_ETATS_REQ){
+      if (!this.famille) return null;
+      const x = await this.demander(q, 1500).catch(() => null);
+      if (x?.ok && x.ok[1] === parseInt(q.slice(2), 16)) r[q] = x.ok;
+    }
+    const groupes = T4_ETATS.map(([g, l]) => [g, l.filter(([q]) => r[q]).map(([q, o, d, n]) => [n, bit(r[q], o, d)]).filter(([, v]) => v != null)]).filter(([, l]) => l.length);
+    const u16 = (b, i) => b && b.length >= i + 1 ? b[i - 1] * 256 + b[i] : null, valeurs = [];
+    const bat = u16(r['210C'], 3);
+    if (bat != null) valeurs.push(['Tension batterie (vue par le boîtier)', (bat / 100).toLocaleString('fr-FR', { maximumFractionDigits: 1 }) + ' V']);
+    const p = r['2174'];
+    if (p) for (let w = 0; w < 4; w++){
+      const pr = u16(p, 11 + 2 * w), tr = p.length >= 19 + w ? p[18 + w] : null;
+      if (pr && pr < 0xFFFF) valeurs.push(['Pneu ' + (w + 1) + ' (capteur)', (pr * 7.5 / 1000).toLocaleString('fr-FR', { maximumFractionDigits: 2 }) + ' bar' + (tr != null && tr < 0xFF ? ' · ' + (tr - 30) + ' °C' : '')]);
+    }
+    return Object.keys(r).length ? { groupes, valeurs } : null;
+  }
+
+  // animation lumineuse (T4) ; continuer() → faux pour arrêter. Renvoie le nombre de lumières refusées.
+  async animer(a, continuer = () => true){
+    if (this.famille !== 'T4') return 0;
+    await this.toutArreter();
+    const S = { on: new Set(), fl: null, mortes: new Set() };
+    const envoi = async q => !!(await this.demander(q, 3000).catch(() => null))?.ok;
+    const eteindre = async k => { if (k === 'FL'){ S.fl = null; return envoi('300811'); } S.on.delete(k); return envoi('30' + hex2(k) + '11'); };
+    const etape = async ids => {
+      const fl = ids.includes(K4.B) || (ids.includes(K4.G) && ids.includes(K4.D)) ? '02' : ids.includes(K4.G) ? '00' : ids.includes(K4.D) ? '01' : null;
+      const sorties = new Set(ids.filter(k => typeof k === 'number' && !S.mortes.has(k)));
+      for (const k of [...S.on]) if (!sorties.has(k)) await eteindre(k); // seulement les changements
+      if (fl !== S.fl && !S.mortes.has('FL')){
+        if (!fl) await eteindre('FL');
+        else if (await envoi('300820' + fl) || await envoi('300800' + fl)) S.fl = fl;
+        else S.mortes.add('FL');
+      }
+      for (const k of sorties) if (!S.on.has(k)){
+        if (await envoi('30' + hex2(k) + '20') || await envoi('30' + hex2(k) + '00')) S.on.add(k); else S.mortes.add(k);
+      }
+      if (ids.includes(K4.LOCK)) await envoi('30010000');
+      if (ids.includes(K4.UNLOCK)) await envoi('30010001');
+    };
+    try {
+      for (let r = 0; r < (a.repeat || 1) && continuer(); r++)
+        for (const st of a.steps){
+          if (!continuer()) break;
+          const t0 = Date.now();
+          await etape(st.ids);
+          while (continuer() && Date.now() - t0 < st.s * 1000) await pause(40);
+        }
+    } finally {
+      if (S.fl) await eteindre('FL');
+      for (const k of [...S.on]) await eteindre(k);
+    }
+    return S.mortes.size;
+  }
   async sortir(){
     clearInterval(this.timer); this.timer = null;
     try {
       await this.toutArreter();
       if (this.famille) await this.demander(this.famille === 'T4' ? '1081' : '1001', 1500).catch(() => {});
     } finally { this.famille = null; await this.v.retablir(); }
+  }
+}
+
+// ---------- tableau de bord Renault (compteur X98 / X87 / X82 : Clio 4, Captur, Twingo 3, Dacia ; CAN 743 → 763) ----------
+// Bases DDT v2.4 et v8.05, reprises d'iCar Pro. Identifié avant chaque test (fournisseur GK5 ou ANC, logiciel 0062), sinon rien n'est envoyé.
+// Test : 30 <id> 20 <valeur> (marche), 30 <id> 11 (arrêt), arrêt automatique.
+const CLU_VDIAG = [4, 8, 12, 16, 20, 24, 28, 32, 34];
+export const TESTS_COMPTEUR = [
+  { id: 1, n: 'Tous les témoins', p: [1], ms: 8000 }, { id: 4, n: 'Aiguilles', p: [1], ms: 10000 }, { id: 3, n: 'Écran', p: [1, 2, 3, 4], ms: 3000 },
+  { id: 2, n: 'Sons', p: [1], ms: 10000 }, { id: 5, n: 'Éclairage 25 %', p: [1], ms: 6000 }, { id: 5, n: 'Éclairage 50 %', p: [2], ms: 6000 },
+  { id: 5, n: 'Éclairage 100 %', p: [4], ms: 6000 }];
+export const compteurPossible = (marque, c) => c.tx === '743' && !c.ext && /^(renault|dacia)/.test(norm(marque));
+export class Compteur {
+  constructor(v, journal = () => {}){ this.v = v; this.journal = journal; this.ouvert = false; }
+  async demander(q, d = 2500){ await this.v.adresser('743', '763'); return this.v.demander(q, d); }
+  // session et identification ; renvoie { verifie, diag }
+  async ouvrir(){
+    const r = await this.demander('10C0', 2000);
+    if (!r) throw new Error('Le tableau de bord ne répond pas (adresse 743). Contact mis ?');
+    if (!r.ok) throw new Error('Le tableau de bord refuse la session de diagnostic : ' + refus(r.refus) + '. Rien n\'a été envoyé.');
+    this.ouvert = true;
+    const x = (await this.demander('2180', 3000))?.ok, id = x ? identRenault(x) : null;
+    this.journal('# Compteur : ' + JSON.stringify(id));
+    if (!id || !/^(GK5|ANC)$/.test(id.fournisseur) || id.logiciel !== '0062')
+      throw new Error('Ce tableau de bord n\'est pas celui des Clio 4 / Captur / Twingo 3' + (id ? '' : ' (identification illisible)') + ' : par sécurité, rien n\'a été envoyé.');
+    return { verifie: CLU_VDIAG.includes(id.diag), diag: id.diag };
+  }
+  // lance un test ; continuer() → faux pour arrêter avant la fin. Renvoie le nombre d'étapes acceptées.
+  async tester(t, continuer = () => true){
+    let faits = 0, err = null;
+    for (const p of t.p){
+      if (!continuer()) break;
+      const r = await this.demander('30' + hex2(t.id) + '20' + hex2(p));
+      if (!r?.ok){ err = r; if (t.p.length > 1 && r) continue; break; }
+      faits++;
+      const fin = Date.now() + t.ms; let tp = Date.now();
+      while (continuer() && Date.now() < fin){ await pause(200); if (Date.now() - tp > 2000){ tp = Date.now(); await this.demander('3E01', 1500); } }
+    }
+    await this.demander('30' + hex2(t.id) + '11', 2000).catch(() => {});
+    if (!faits) throw new Error('Le tableau de bord refuse ce test : ' + refus(err?.refus) + '. Contact mis ?');
+    return faits;
+  }
+  async fermer(){
+    try { if (this.ouvert) await this.demander('1081', 1500).catch(() => {}); }
+    finally { this.ouvert = false; await this.v.retablir(); }
   }
 }
 
@@ -360,7 +530,24 @@ export function monterValise({ etat, occuper, feuille, toast, fiche, journal }){
       <button class="bouton large" type="button" data-v="scanner"${S.occupe ? ' disabled' : ''}>Chercher ceux qui répondent</button>
       <p class="note" id="vMsg" role="status" aria-live="polite">${esc(ui.msg)}</p>
       <ul class="calcs">${lignes}</ul>
+      ${NOTES[famille(S.infos?.marque)] ? `<p class="note">${esc(NOTES[famille(S.infos?.marque)])}</p>` : ''}
+      ${ligneKPossible(S.infos?.marque) ? ligneKHtml(S.occupe) : ''}
       <p class="note">Valeurs constructeur : base <a href="https://github.com/OBDb" target="_blank" rel="noopener">OBDb</a> (licence CC BY-SA 4.0).</p></section>`;
+  }
+
+  const STATUT = { present: 'Présent', memorise: 'Mémorisé', attente: 'En attente' };
+  function ligneKHtml(occ){
+    const r = ui.ligneK;
+    return `<section class="carte"><h2>Ligne K (voitures anciennes)</h2>
+      <p class="note">Calculateurs qui parlent sur la broche 7 de la prise : moteur des BMW d'avant 2001, boîtier habitacle des Clio II et de certaines petites Kia / Hyundai. Lecture seule, jusqu'à 1 minute.</p>
+      <button class="bouton large" type="button" data-v="lignek"${occ ? ' disabled' : ''}>Chercher sur la ligne K</button>
+      <p class="note" id="vMsgK" role="status" aria-live="polite">${esc(ui.msgK || '')}</p>
+      ${r ? (r.length ? r.map(x => `<h3 class="sous-titre">${esc(x.nom)} · adresse ${esc(x.a)}</h3>
+        ${x.ident.length ? `<dl class="dl-voiture">${x.ident.map(([k, v]) => `<dt>${esc(k)}</dt><dd class="mono">${esc(v)}</dd>`).join('')}</dl>` : ''}
+        ${x.codes == null ? '<p class="note">Codes défaut non lisibles sur ce calculateur.</p>' : x.codes.length
+          ? `<ul class="liste">${x.codes.map(d => `<li><span><b class="mono">${esc(d.code)}</b> ${esc(d.titre || (d.maison ? 'Code propre à la marque' : 'Défaut'))}</span><span class="v">${STATUT[d.statut]}</span></li>`).join('')}</ul>`
+          : '<p class="pret">Aucun défaut.</p>'}`).join('')
+        : '<p class="note">Aucun calculateur ne répond sur la ligne K (voiture récente, ou boîtier OBD qui ne câble pas la broche 7).</p>') : ''}</section>`;
   }
 
   function afficherCalc(){
@@ -394,9 +581,25 @@ export function monterValise({ etat, occuper, feuille, toast, fiche, journal }){
           ${A.verifie ? '' : '<p class="avert-ligne">Version de boîtier non vérifiée : les commandes devraient marcher, sans garantie.</p>'}
           <p class="note">Commandes maintenues : appuie à nouveau pour arrêter (arrêt automatique sinon).</p>
           ${[...new Set(A.commandes.map(x => x.g))].map(g => `<h3 class="sous-titre">${esc(g)}</h3><div class="actions-test">${A.commandes.filter(x => x.g === g).map(x =>
-            `<button type="button" class="bouton petit${ui.actOn.has(x.k) ? ' en-marche' : ''}" data-v="act" data-k="${x.k}" aria-pressed="${ui.actOn.has(x.k)}">${esc(x.n)}</button>`).join('')}</div>`).join('')}
+            `<button type="button" class="bouton petit${ui.actOn.has(x.k) ? ' en-marche' : ''}" data-v="act" data-k="${x.k}" aria-pressed="${ui.actOn.has(x.k)}"${ui.anim ? ' disabled' : ''}>${esc(x.n)}</button>`).join('')}</div>`).join('')}
           <p class="note" role="status" aria-live="polite">${esc(ui.actMsg || '')}</p>
-          <div class="boutons"><button class="bouton danger" type="button" data-v="act-stop">Tout arrêter</button><button class="bouton" type="button" data-v="act-sortir">Terminer</button></div>`}</section>`);
+          <div class="boutons"><button class="bouton danger" type="button" data-v="act-stop">Tout arrêter</button><button class="bouton" type="button" data-v="act-sortir">Terminer</button></div>
+          ${A.famille === 'T4' ? `<h3 class="sous-titre">États en direct</h3>
+          <p class="note">Ce que voit le boîtier : portes, commodos, pédales… Ouvre une porte ou actionne un commodo, la pastille s'allume.</p>
+          <button class="bouton petit" type="button" data-v="etats" aria-pressed="${!!ui.etatsOn}">${ui.etatsOn ? 'Arrêter le direct' : 'Suivre en direct'}</button>
+          ${ui.etats ? ui.etats.groupes.map(([g, l]) => `<p class="etats-titre">${esc(g)}</p><div class="pastilles">${l.map(([n, v]) => `<span class="pastille${v ? ' on' : ''}">${esc(n)}</span>`).join('')}</div>`).join('')
+            + (ui.etats.valeurs.length ? `<dl class="valeurs">${ui.etats.valeurs.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>` : '') : ''}
+          <h3 class="sous-titre">Animations lumineuses</h3>
+          <p class="note">Clignotants, feux stop, plafonnier et témoins en rythme. Tout s'éteint à la fin.</p>
+          <div class="actions-test">${ANIMATIONS.map((x, i) => `<button type="button" class="bouton petit${ui.anim === x.n ? ' en-marche' : ''}" data-v="anim" data-i="${i}" title="${esc(x.d)}"${ui.anim && ui.anim !== x.n ? ' disabled' : ''}>${esc(x.n)}</button>`).join('')}</div>
+          ${ui.anim ? '<button class="bouton danger large" type="button" data-v="anim-stop">Arrêter l\'animation</button>' : ''}` : ''}`}</section>`);
+    }
+    if (compteurPossible(marque, c)){
+      parts.push(`<section class="carte"><h2>Tests du tableau de bord</h2>
+        <p class="note">Allume tous les témoins, balaie les aiguilles, teste l'écran, les sons et l'éclairage. Le tableau de bord est identifié d'abord : si ce n'est pas celui des Clio 4 / Captur / Twingo 3, rien n'est envoyé.</p>
+        <div class="actions-test">${TESTS_COMPTEUR.map((t, i) => `<button type="button" class="bouton petit${ui.cluRun === i ? ' en-marche' : ''}" data-v="clu" data-i="${i}"${occ ? ' disabled' : ''}>${esc(t.n)}</button>`).join('')}</div>
+        ${ui.cluRun != null ? '<button class="bouton danger large" type="button" data-v="clu-stop">Arrêter le test</button>' : ''}
+        <p class="note" role="status" aria-live="polite">${esc(ui.cluMsg || '')}</p></section>`);
     }
     zone.innerHTML = parts.join('');
   }
@@ -411,8 +614,8 @@ export function monterValise({ etat, occuper, feuille, toast, fiche, journal }){
   const calcDe = id => ui.liste.find(c => c.id === id);
 
   async function quitterCalc(){
-    ui.direct = false;
-    while (ui.boucle) await pause(100);
+    ui.direct = false; ui.etatsOn = false; ui.anim = null; ui.cluRun = null; ui.etats = null;
+    while (ui.boucle || ui.boucleEtats || ui.animEnCours) await pause(100);
     if (ui.act){ const a = ui.act; ui.act = null; ui.actInfo = null; ui.actOn.clear(); await occuper(true); try { await a.sortir(); } finally { await occuper(false); } }
   }
 
@@ -433,12 +636,20 @@ export function monterValise({ etat, occuper, feuille, toast, fiche, journal }){
       try {
         for (const [i, c] of ui.liste.entries()){
           ui.msg = `${c.nom} (${i + 1}/${ui.liste.length})…`; const m = document.getElementById('vMsg'); if (m) m.textContent = ui.msg;
-          ui.presence[c.id] = await new Calculateur(S.v, c).present();
+          ui.presence[c.id] = await new Calculateur(S.v, c).present(marque);
         }
       } finally { await S.v.retablir(); }
       const n = Object.values(ui.presence).filter(Boolean).length;
       ui.msg = `${n} calculateur${n > 1 ? 's' : ''} répond${n > 1 ? 'ent' : ''}.`;
       ui.liste.sort((x, y) => (ui.presence[y.id] === true) - (ui.presence[x.id] === true));
+    });
+    if (a === 'lignek') return travail(async () => {
+      const k = new LigneK(S.v, journal);
+      try {
+        const r = await k.chercher(marque, t => { ui.msgK = t; const m = document.getElementById('vMsgK'); if (m) m.textContent = t; });
+        for (const x of r) if (x.codes) x.codes = await Promise.all(x.codes.map(async d => ({ ...d, titre: d.maison ? '' : (await fiche(d.code, marque).catch(() => null))?.titre })));
+        ui.ligneK = r; ui.msgK = r.length ? `${r.length} calculateur${r.length > 1 ? 's' : ''} trouvé${r.length > 1 ? 's' : ''} sur la ligne K.` : '';
+      } finally { await k.fin(); }
     });
     const c = ui.choisi; if (!c) return;
     const calc = new Calculateur(S.v, c, journal);
@@ -498,7 +709,7 @@ export function monterValise({ etat, occuper, feuille, toast, fiche, journal }){
       act.surArret = x => { ui.actOn.delete(x.k); ui.actMsg = `${x.n} : arrêt automatique.`; afficher(); };
       ui.act = act; ui.actMsg = 'Prêt. Touche un équipement pour le tester.';
     });
-    if (a === 'act' && ui.act){
+    if (a === 'act' && ui.act && !ui.anim){
       const x = ui.actInfo.commandes.find(y => y.k === b.dataset.k);
       if (ui.actOn.has(x.k)){ await ui.act.arreter(x.cle); ui.actOn.delete(x.k); ui.actMsg = x.n + ' : arrêté.'; return afficher(); }
       if (x.confirm){
@@ -513,6 +724,58 @@ export function monterValise({ etat, occuper, feuille, toast, fiche, journal }){
       } catch (err){ ui.actMsg = err.message; }
       return afficher();
     }
+    if (a === 'etats' && ui.act){
+      if (ui.etatsOn){ ui.etatsOn = false; return afficher(); }
+      ui.etatsOn = true; afficher();
+      ui.boucleEtats = (async () => {
+        try {
+          while (ui.etatsOn && ui.act && etat().v){
+            if (ui.anim || document.hidden){ await pause(300); continue; }
+            ui.etats = await ui.act.etats();
+            if (!ui.etats){ ui.actMsg = 'États illisibles : mets le contact et réessaie.'; break; }
+            afficher(); await pause(700);
+          }
+        } catch (e){ journal('! ' + e.message); }
+        finally { ui.etatsOn = false; ui.boucleEtats = null; afficher(); }
+      })();
+      return;
+    }
+    if (a === 'anim' && ui.act){
+      const an = ANIMATIONS[+b.dataset.i];
+      if (ui.anim) return;
+      if (an.confirm && !(await feuille({ titre: an.n + ' ?', corps: `<p>${esc(an.confirm)}</p>`, boutons: [{ texte: 'Annuler', valeur: false }, { texte: 'Lancer', valeur: true, classe: 'principal' }] }))) return;
+      ui.anim = an.n; ui.actOn.clear(); ui.actMsg = an.n + '…'; afficher();
+      ui.animEnCours = true;
+      try {
+        const morts = await ui.act.animer(an, () => ui.anim === an.n && !document.hidden && !!ui.act);
+        ui.actMsg = an.n + ' : terminé, tout est éteint.' + (morts ? ' Certaines lumières ont été refusées (équipement absent ou contact coupé).' : '');
+      } catch (e){ ui.actMsg = e.message; }
+      finally { ui.anim = null; ui.animEnCours = false; afficher(); }
+      return;
+    }
+    if (a === 'anim-stop'){ ui.anim = null; return; }
+    if (a === 'clu-stop'){ ui.cluRun = null; return; }
+    if (a === 'clu'){
+      const i = +b.dataset.i, t = TESTS_COMPTEUR[i];
+      return travail(async () => {
+        const k = new Compteur(S.v, journal);
+        try {
+          const o = await k.ouvrir();
+          if (!o.verifie && ui.cluDiagOk !== o.diag){
+            await occuper(false);
+            const ok = await feuille({ titre: 'Version non vérifiée', corps: `<p>Tableau de bord reconnu, mais cette version (diag ${o.diag}) n'est pas dans la base. Les tests devraient marcher, sans garantie.</p>`,
+              boutons: [{ texte: 'Annuler', valeur: false }, { texte: 'Continuer', valeur: true, classe: 'principal' }] });
+            await occuper(true);
+            if (!ok) return;
+            ui.cluDiagOk = o.diag;
+          }
+          ui.cluRun = i; ui.cluMsg = t.n + ' en cours… arrêt automatique.'; afficher();
+          await k.tester(t, () => ui.cluRun === i && !document.hidden);
+          ui.cluMsg = ui.cluRun === i ? t.n + ' : test terminé.' : t.n + ' : arrêté.';
+        } catch (e){ ui.cluMsg = e.message; throw e; }
+        finally { ui.cluRun = null; await k.fermer(); }
+      });
+    }
     if (a === 'act-stop' && ui.act){ await ui.act.toutArreter(); ui.actOn.clear(); ui.actMsg = 'Tout est arrêté.'; return afficher(); }
     if (a === 'act-sortir'){ await quitterCalc(); ui.actMsg = ''; afficher(); }
   });
@@ -521,6 +784,7 @@ export function monterValise({ etat, occuper, feuille, toast, fiche, journal }){
     afficher,
     // quand on quitte l'onglet ou la voiture : on arrête tout et on rend le boîtier au diagnostic
     async quitter(){ await quitterCalc(); },
+    enSession: () => !!ui.act || ui.direct || !!ui.boucle,
     oublier(){ ui.liste = null; ui.presence = {}; ui.choisi = null; ui.msg = ''; },
   };
 }

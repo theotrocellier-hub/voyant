@@ -453,3 +453,11 @@ select { font: inherit; color: var(--texte); background: var(--surface-2); borde
 .actions-test .bouton.en-marche { background: var(--ok-fond); border-color: color-mix(in srgb, var(--ok) 55%, transparent); color: var(--ok); }
 .avert-ligne { font-size: .88rem; color: var(--surveiller); }
 #valiseContenu { display: flex; flex-direction: column; gap: 14px; }
+
+/* états en direct du boîtier habitacle */
+.etats-titre { margin: 12px 0 6px; font-size: .8rem; font-weight: 600; letter-spacing: .02em; color: var(--doux); }
+.pastilles { display: flex; flex-wrap: wrap; gap: 6px; }
+.pastille { padding: 5px 10px; border-radius: 999px; border: 1px solid var(--trait); font-size: .8rem; color: var(--doux); transition: background-color .2s, color .2s, border-color .2s; }
+.pastille.on { background: var(--ok-fond); border-color: color-mix(in srgb, var(--ok) 55%, transparent); color: var(--ok); font-weight: 600; }
+#btnProfond { margin-top: 10px; }
+#contactCoupe { margin: 0 0 12px; }

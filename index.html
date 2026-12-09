@@ -54,6 +54,7 @@
         <button id="btnConnecter" class="bouton principal large" type="button"><svg><use href="#i-bt"/></svg>Connecter</button>
         <button id="btnDemo" class="bouton discret large" type="button">Essayer sans voiture (démo)</button>
         <p id="connexionMsg" class="message" role="status" aria-live="polite"></p>
+        <button id="btnProfond" class="bouton large" type="button" hidden>Recherche approfondie (1 minute)</button>
         <details class="compat">
           <summary>Quels véhicules ?</summary>
           <ul>
@@ -71,6 +72,7 @@
       <div id="pret" class="carte" hidden>
         <canvas id="vitrinePret" class="vitrine3d" aria-hidden="true"></canvas>
         <div id="voiture" class="voiture"></div>
+        <p id="contactCoupe" class="avert-ligne" role="status" hidden></p>
         <button id="btnLancer" class="bouton principal large" type="button"><svg><use href="#i-diag"/></svg>Lancer le diagnostic</button>
         <p class="note">Lecture seule : rien n'est modifié dans la voiture.</p>
       </div>

@@ -250,6 +250,18 @@ const PROTOCOLES = { 1: 'SAE J1850 PWM', 2: 'SAE J1850 VPW', 3: 'ISO 9141-2', 4:
   6: 'CAN 11 bits 500 kbit/s', 7: 'CAN 29 bits 500 kbit/s', 8: 'CAN 11 bits 250 kbit/s', 9: 'CAN 29 bits 250 kbit/s', A: 'SAE J1939' };
 
 export class ErreurVoiture extends Error {}
+
+// Réglages de la ligne qui ont marché la dernière fois (protocole confirmé par le calculateur moteur, et réglages de
+// secours trouvés par la recherche approfondie) : essayés en premier, la connexion est plus rapide et plus sûre.
+const LIGNE = 'voyant:ligne';
+const ligneMem = () => { try { const o = JSON.parse(localStorage.getItem(LIGNE)); return o && /^[1-9A-C]$/.test(o.p) ? o : null; } catch { return null; } };
+const ligneCmds = o => o ? [...(o.kw0 ? ['ATKW0'] : []), ...(o.ib ? ['ATIB' + o.ib] : []), ...(o.st ? ['ATST' + o.st] : [])] : [];
+const NORMAUX = ['ATKW1', 'ATIB10', 'ATST32'];
+// Recherche approfondie (reprise d'OBD iCar Pro) : chaque protocole un par un, puis les réglages de secours de la notice
+// ELM327 (mots clés non standard ATKW0, ligne K à 9 600 bauds, attente longue). Uniquement la question « 01 00 ».
+const PROFOND = [{ p: '6' }, { p: '8' }, { p: '7' }, { p: '9' }, { p: '5' }, { p: '4' }, { p: '3' },
+  { p: '5', kw0: 1 }, { p: '4', kw0: 1 }, { p: '3', kw0: 1 }, { p: '3', kw0: 1, ib: '96' }, { p: '4', kw0: 1, ib: '96' }, { p: '1' }, { p: '2' }];
+const repond0100 = r => decouper(r).filter(m => m[0] === 0x41 && m[1] === 0x00);
 const VIN_OK = /^[A-HJ-NPR-Z0-9]{17}$/;
 const vinDe = octets => { const t = String.fromCharCode(...octets.filter(o => o >= 0x30 && o <= 0x5A)); return t.length >= 17 ? t.slice(-17) : ''; };
 
@@ -259,31 +271,132 @@ export class Voiture {
   constructor(elm){ this.elm = elm; this.can = true; this.pids = new Set(); this.protocole = ''; this.uds = false; }
 
   // prépare le boîtier puis établit le dialogue avec la voiture
-  async connecter(etape = () => {}){
+  // profond : essayer aussi chaque protocole un par un (environ 1 minute) si rien ne répond
+  async connecter(etape = () => {}, { profond = false } = {}){
+    const E = this.elm;
     etape('Préparation du boîtier');
-    let r = await this.elm.envoyer('ATZ', 4000);
-    if (/TIMEOUT/.test(r)) r = await this.elm.envoyer('ATZ', 5000); // certains boîtiers ratent le premier
+    let r = await E.envoyer('ATZ', 4000);
+    if (/TIMEOUT/.test(r)) r = await E.envoyer('ATZ', 5000); // certains boîtiers ratent le premier
     this.version = (r.match(/ELM327\s*v?[\d.]+/i) || [''])[0];
-    for (const c of ['ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATAT1', 'ATSP0']) await this.elm.envoyer(c, 2000);
-    etape('Connexion à la voiture');
+    for (const c of ['ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATAT1']) await E.envoyer(c, 2000);
+    this.endormie = false; this.extra = {};
+    const mem = ligneMem();
     let rep = '', msgs = [];
-    for (let k = 0; k < 2 && !msgs.length; k++){
-      rep = await this.elm.envoyer('0100', 15000); // la recherche automatique du protocole peut être longue
-      msgs = decouper(rep).filter(m => m[0] === 0x41 && m[1] === 0x00);
+    etape('Connexion à la voiture');
+    if (mem){ // d'abord la façon de parler de la dernière fois : rapide
+      for (const c of ligneCmds(mem)) await E.envoyer(c, 2000);
+      await E.envoyer('ATSP' + mem.p, 2000);
+      rep = await E.envoyer('0100', 10000); msgs = repond0100(rep);
+      if (msgs.length) this.extra = { kw0: mem.kw0, ib: mem.ib, st: mem.st };
+      else if (ligneCmds(mem).length) for (const c of NORMAUX) await E.envoyer(c, 1500);
+    }
+    if (!msgs.length){
+      if (mem) etape('Recherche du protocole de la voiture');
+      await E.envoyer('ATSP0', 2000);
+      for (let k = 0; k < 2 && !msgs.length; k++){
+        rep = await E.envoyer('0100', 15000); // la recherche automatique du protocole peut être longue
+        msgs = repond0100(rep);
+      }
     }
     if (!msgs.length){
       if (await this.essayerUds(etape)) return;
+      // moteur qui tourne (plus de 13 V) : la voiture doit répondre, la recherche approfondie part toute seule
+      if (profond || (await this.tension() || 0) >= 13) msgs = await this.rechercheProfonde(etape) || [];
+    }
+    if (!msgs.length){
+      const bus = await this.reseauSansContact(etape);
+      if (bus === true) return;
+      if (bus) msgs = bus;
+    }
+    if (!msgs.length){
       const brut = rep.replace(/\s+/g, '').toUpperCase();
-      throw new ErreurVoiture(/UNABLETOCONNECT|NODATA|BUSINIT|TIMEOUT|ERROR/.test(brut)
+      const e = new ErreurVoiture(/UNABLETOCONNECT|NODATA|BUSINIT|TIMEOUT|ERROR|^$/.test(brut)
         ? 'La voiture ne répond pas. Mets le contact (ou démarre le moteur), vérifie que le boîtier est bien enfoncé dans la prise, puis réessaie. '
           + 'Moto : il faut un câble adaptateur pour sa prise. Camion ou car (prise ronde à 9 broches) : pas pris en charge.'
         : 'Réponse inattendue de la voiture : ' + rep.trim().slice(0, 60));
+      e.muette = !profond; // l'appli propose alors la recherche approfondie
+      throw e;
     }
+    await this.finir(msgs);
+  }
+
+  // la voiture répond : protocole retenu pour la prochaine fois, capteurs disponibles, mode rapide
+  async finir(msgs){
     const dpn = (await this.elm.envoyer('ATDPN', 2000)).replace(/[^0-9A-F]/gi, '').toUpperCase();
     this.protocole = dpn.length === 2 && dpn[0] === 'A' ? dpn[1] : dpn.slice(-1);
     this.can = /^[6-9A-C]$/.test(this.protocole);
-    this.nomProtocole = PROTOCOLES[this.protocole] || 'inconnu';
+    this.nomProtocole = (PROTOCOLES[this.protocole] || 'inconnu') + (this.extra?.kw0 || this.extra?.ib ? ' · réglages de secours' : '');
+    if (/^[1-9A-C]$/.test(this.protocole)) try { localStorage.setItem(LIGNE, JSON.stringify({ p: this.protocole, ...this.extra })); } catch {}
     await this.lirePidsSupportes(msgs);
+    // « 01 00 1 » : le boîtier rend la main dès la 1re réponse au lieu d'attendre d'éventuels autres calculateurs (direct plus fluide)
+    this.rapide = repond0100(await this.elm.envoyer('01001', 3000)).length > 0;
+    this.elm.journal('# Réponses rapides : ' + (this.rapide ? 'oui' : 'non'));
+  }
+
+  async rechercheProfonde(etape){
+    const E = this.elm;
+    let noKw = false, noIb = false, trouve = null, msgs = [];
+    E.journal('# Recherche approfondie : protocole par protocole');
+    try {
+      await E.envoyer('ATAT1', 1500); await E.envoyer('ATSTFF', 1500);
+      for (const [i, t] of PROFOND.entries()){
+        if (E.mort) return null;
+        if (t.kw0 && noKw || t.ib && noIb) continue;
+        etape(`Recherche approfondie (jusqu'à 1 minute), essai ${i + 1} sur ${PROFOND.length} : ${PROTOCOLES[t.p]}${t.kw0 ? ', mode secours' : ''}${t.ib ? ', 9 600 bauds' : ''}`);
+        if (/\?/.test(await E.envoyer('ATKW' + (t.kw0 ? 0 : 1), 1500)) && t.kw0){ noKw = true; continue; }
+        if (/\?/.test(await E.envoyer('ATIB' + (t.ib || '10'), 1500)) && t.ib){ noIb = true; continue; }
+        await E.envoyer('ATSP' + t.p, 1500);
+        msgs = repond0100(await E.envoyer('0100', /^[345]$/.test(t.p) ? 9000 : 4000));
+        if (msgs.length){ trouve = t; break; }
+      }
+      if (!trouve){ E.journal('# Recherche approfondie : aucune réponse'); return null; }
+      // l'attente longue est-elle nécessaire ? sinon retour à l'attente normale (plus rapide)
+      this.extra = { ...(trouve.kw0 ? { kw0: 1 } : {}), ...(trouve.ib ? { ib: trouve.ib } : {}) };
+      await E.envoyer('ATST32', 1500);
+      const m2 = repond0100(await E.envoyer('0100', 5000));
+      if (m2.length) msgs = m2; else { this.extra.st = 'FF'; await E.envoyer('ATSTFF', 1500); }
+      E.journal('# Recherche approfondie : la voiture répond en ' + PROTOCOLES[trouve.p] + ' ' + JSON.stringify(this.extra));
+      return msgs;
+    } finally {
+      if (!trouve && !E.mort) for (const c of NORMAUX) await E.envoyer(c, 1500);
+    }
+  }
+
+  // Contact coupé : le moteur dort, mais le réseau CAN répond souvent encore (boîtier habitacle, tableau de bord…).
+  // « NO DATA » = la trame a été acquittée par un calculateur (réseau actif) ; « CAN ERROR » = personne.
+  // Seul le 500 kbit/s est essayé d'office (certains boîtiers disent « NO DATA » en 250 kbit/s même sans CAN).
+  // Renvoie true (réseau actif, contact coupé), les messages 01 00 si le moteur répond finalement, ou null.
+  async reseauSansContact(etape){
+    etape('Contact coupé ? Recherche du réseau de la voiture');
+    const mem = ligneMem(), liste = [...new Set([mem && /^[6-9]$/.test(mem.p) ? mem.p : '', '6'].filter(Boolean))];
+    for (const p of liste){
+      await this.elm.envoyer('ATSP' + p, 2000);
+      const r = await this.elm.envoyer('0100', 4000), ms = repond0100(r);
+      if (ms.length) return ms;
+      if (/NO ?DATA/i.test(r)){
+        this.endormie = true; this.can = true; this.protocole = p;
+        this.nomProtocole = PROTOCOLES[p] + ' · contact coupé';
+        this.elm.journal('# Réseau CAN actif sans contact : boîtier habitacle et autres calculateurs joignables');
+        return true;
+      }
+    }
+    await this.elm.envoyer('ATSP0', 2000);
+    return null;
+  }
+
+  // contact coupé : la voiture répond-elle maintenant ? (appelé régulièrement par l'appli)
+  async reveiller(){
+    if (!this.endormie) return true;
+    if (this.adresse || this.etendu) await this.retablir();
+    const mem = ligneMem(), p = mem?.p || this.protocole || '6';
+    for (const c of mem?.p === p ? ligneCmds(mem) : []) await this.elm.envoyer(c, 1500);
+    await this.elm.envoyer('ATSP' + p, 1500);
+    const ms = repond0100(await this.elm.envoyer('0100', 6000));
+    if (!ms.length) return false;
+    this.endormie = false;
+    if (mem?.p === p) this.extra = { kw0: mem.kw0, ib: mem.ib, st: mem.st };
+    await this.finir(ms);
+    return true;
   }
 
   // pas de réponse à 01 00 : voiture récente « OBD sur UDS » (SAE J1979-2), ou calculateur moteur qui ne parle qu'UDS
@@ -384,7 +497,13 @@ export class Voiture {
   // valeur d'un capteur en direct (service 01)
   async valeur(pid){
     if (!PIDS[pid]) return null;
+    if (this.rapide && !this.uds){
+      const m = decouper(await this.elm.envoyer('01' + hex2(pid) + '1', 2500)).find(x => x[0] === 0x41 && x[1] === pid);
+      if (m) return valeurPid(pid, m.slice(2));
+    }
     const ms = await this.service01(pid);
+    // le mode rapide a perdu une réponse que la lecture normale obtient : on le coupe (boîtier ou calculateur lent)
+    if (ms.length && this.rapide && !this.uds){ this.rapide = false; this.elm.journal('# Réponse perdue en mode rapide : mode rapide coupé'); }
     return ms.length ? valeurPid(pid, ms[0].slice(2)) : null;
   }
 
@@ -472,18 +591,38 @@ export class Voiture {
 
   // ----- dialogue direct avec un calculateur (CAN 11 bits) -----
   // ext : adresse étendue (BMW, MINI : 1er octet de chaque trame = adresse du calculateur)
-  async adresser(tx, rx, ext = ''){
-    if (this.adresse === tx + rx + ext) return;
+  // tx sur 3 caractères : CAN 11 bits (rx par défaut tx + 8). Sur 4 caractères (« DA40 ») : CAN 29 bits normal,
+  // rx = adresse du calculateur (« 40 »), 6 ou 8 caractères, ou rien ; o.pri (priorité, 18 par défaut) et o.tst (testeur, F1).
+  async adresser(tx, rx = '', ext = '', o = {}){
+    const x = tx.length > 3, pri = o.pri || '18', tst = o.tst || 'F1';
+    if (!x && !rx) rx = (parseInt(tx, 16) + 8).toString(16).toUpperCase().padStart(3, '0');
+    const ra = !x ? rx : !rx ? pri + tx.slice(0, 2) + tst + tx.slice(2) : rx.length === 2 ? pri + tx.slice(0, 2) + tst + rx : rx.length === 6 ? pri + rx : rx;
+    const cle = [tx, ra, ext, pri, tst].join('|');
+    if (this.adresse === cle) return;
+    // CAN 29 bits : protocole 7 (500 kbit/s) ou 9 (250 kbit/s) le temps de l'échange ; retour au protocole de la voiture ensuite
+    const lent = /^[89]$/.test(this.protocole), canV = /^[6-9]$/.test(this.protocole || '6');
+    const proto = x ? (lent ? '9' : '7') : canV ? (lent ? '8' : '6') : null;
+    const cmds = [];
+    if (proto && (this.protoAdr || this.protocole || '6') !== proto) cmds.push('ATSP' + proto);
+    if (x) cmds.push('ATCP' + pri);
     const cea = ext ? ['ATCEA' + ext] : this.etendu ? ['ATCEA'] : [];
-    for (const c of ['ATSH' + tx, 'ATCRA' + rx, ...cea, 'ATFCSH' + tx, 'ATFCSD' + ext + '300000', 'ATFCSM1']) await this.elm.envoyer(c, 1500);
-    this.etendu = !!ext; this.adresse = tx + rx + ext;
+    this.adresse = null;
+    // chaque réglage doit être confirmé (« OK ») : sinon la question partirait vers un autre calculateur
+    // que celui affiché, et ses défauts seraient attribués au mauvais (ou, pour une écriture, envoyés au mauvais)
+    for (const c of [...cmds, 'ATSH' + (x ? tx + tst : tx), 'ATCRA' + ra, ...cea, 'ATFCSH' + (x ? pri + tx + tst : tx), 'ATFCSD' + ext + '300000', 'ATFCSM1']){
+      if (/OK/.test(await this.elm.envoyer(c, 1500)) || /OK/.test(await this.elm.envoyer(c, 2500))) continue;
+      throw new ErreurVoiture('Le boîtier n\'a pas accepté l\'adresse du calculateur : rien n\'a été envoyé. Réessaie ; si ça recommence, débranche et rebranche le boîtier.');
+    }
+    if (proto) this.protoAdr = proto;
+    this.etendu = !!ext; this.adresse = cle;
   }
   // remet le boîtier en mode OBD standard (diagnostic, valeurs en direct)
   async retablir(){
-    this.adresse = null;
+    this.adresse = null; this.protoAdr = null;
     if (this.etendu){ await this.elm.envoyer('ATCEA', 1500); this.etendu = false; }
     await this.elm.envoyer('ATD', 2000);
-    for (const c of ['ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATAT1', 'ATSP' + (this.protocole || '0')]) await this.elm.envoyer(c, 1500);
+    const mem = ligneMem(), extra = mem && mem.p === this.protocole ? ligneCmds(mem) : [];
+    for (const c of ['ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATAT1', ...extra, 'ATSP' + (this.protocole || '0')]) await this.elm.envoyer(c, 1500);
   }
   // requête au calculateur adressé → { ok: octets } | { refus: code } | null (aucune réponse)
   async demander(req, delai = 2500){
