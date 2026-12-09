@@ -9,6 +9,7 @@ import { lireVin, MARQUES } from './marques.js';
 import { Codage, optionsPour, MARQUES_OPTIONS } from './options.js';
 import { lireCalculateurs, effacerCalculateurs, profil, lireMoteurUds } from './calculateurs.js';
 import { Scanner3D, zonePour } from './anim3d.js';
+import { monterGarage, noterConnexion, rappels, appliquerTheme } from './garage.js';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -22,7 +23,7 @@ const k24 = v => v > 18 ? 2 : 1; // camions, cars et gros utilitaires : circuit 
 const S = { t: null, elm: null, v: null, demo: false, infos: null, rapport: null, codage: null, options: null,
   occupe: false, direct: false, boucle: null, reconnexion: false, journal: [] };
 
-const anim = new Scanner3D(document.getElementById('scan3d'));
+const anim = new Scanner3D(document.getElementById('scan3d')), animOpt = new Scanner3D(document.getElementById('scan3dOpt'));
 
 const STATUTS = {
   present: { nom: 'Présent', aide: 'Le défaut est là en ce moment.' },
@@ -78,7 +79,9 @@ function vue(nom){
   }
   $('vue-diag').hidden = nom !== 'diag';
   $('vue-options').hidden = nom !== 'options';
+  $('vue-garage').hidden = nom !== 'garage';
   if (nom === 'options') afficherOptions();
+  if (nom === 'garage') garage.afficher(S.voitureId);
   window.scrollTo(0, 0);
 }
 
@@ -130,6 +133,7 @@ async function connecter(demo, appareil = null){
       protocole: v.nomProtocole, version: v.version, boitier: t.nom };
     journal('# Voiture : ' + JSON.stringify(S.infos));
     if (!demo && t.device?.id) localStorage.setItem('voyant:boitier', JSON.stringify({ id: t.device.id, nom: t.nom }));
+    S.voitureId = noterConnexion(S.infos, demo).id;
     S.v = v; S.rapport = null; S.options = null; S.codage = null;
     msg.textContent = '';
     etatConnecte();
@@ -222,7 +226,11 @@ function afficherDiag(){
   const co = !!S.v;
   $('connexion').hidden = co;
   $('pret').hidden = !co || S.occupe || !!S.rapport;
-  if (co) $('voiture').innerHTML = voitureHtml(S.infos);
+  if (co){
+    const rp = rappels(S.voitureId);
+    $('voiture').innerHTML = voitureHtml(S.infos) + (rp.length ? `<div class="rappel"><b>Entretien</b><ul>${rp.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+      <button class="lien" type="button" data-aller="garage">Voir le garage</button></div>` : '');
+  }
   $('rapport').hidden = !co || !S.rapport;
   if (co && S.rapport) rendreRapport(S.rapport);
   $('batterie').hidden = !co || (S.occupe && !S.testBatterie);
@@ -278,7 +286,9 @@ async function lancer(){
     }
     r.compteurs = await etape(async () => {
       const o = {};
-      for (const pid of [0x05, 0x21, 0x4D, 0x31, 0x30, 0x4E, 0xA6, 0x5B]) if (v.pids.has(pid)){ const x = await v.valeur(pid); if (x) o[pid] = x; }
+      for (const pid of [0x05, 0x21, 0x4D, 0x31, 0x30, 0x4E, 0xA6, 0x5B, 0x85]) if (v.pids.has(pid)){ const x = await v.valeur(pid); if (x) o[pid] = x; }
+      // batteries des électriques et hybrides rechargeables (norme SAE J1979-3) : état de santé en %
+      if (v.can && (v.uds || /lectrique|ybride/i.test(S.infos.energie || ''))) r.santeBatterie = await v.santeBatterie();
       return o;
     });
     r.tension = await v.tension() ?? S.infos.tension;
@@ -446,6 +456,8 @@ function rendreRapport(r){
   if (C[0x05]) lignes.push(['Température du moteur', nf(C[0x05].valeur) + ' °C']);
   if (C[0xA6]) lignes.push(['Kilométrage', nf(C[0xA6].valeur) + ' km']);
   if (C[0x5B]) lignes.push(['Batterie hybride : durée de vie restante', nf(C[0x5B].valeur) + ' %']);
+  if (r.santeBatterie != null) lignes.push(['Batterie de traction : état de santé', nf(r.santeBatterie, 1) + ' %']);
+  if (C[0x85]) lignes.push(['Niveau d\'AdBlue', nf(C[0x85].valeur) + ' %']);
   if (lignes.length) parts.push(`<section class="carte"><h2>Compteurs</h2><ul class="liste">${lignes.map(([k, v]) => `<li><span>${esc(k)}</span><span class="v">${esc(v)}</span></li>`).join('')}</ul></section>`);
 
   const effacable = r.codes.length || r.etat?.voyant || (r.calculateurs || []).some(k => k.codes.length);
@@ -464,15 +476,34 @@ function ratesHtml(r){
   if (!r.rates) return '';
   const codeRates = r.codes.some(c => /^P03\d\d$/.test(c.code));
   const max = Math.max(0, ...r.rates.map(c => Math.max(c.trajet || 0, c.moyenne || 0)));
-  if (!max && !codeRates) return '';
+  const bouton = `<button class="bouton large${S.ratesLive ? '' : ' discret'}" type="button" data-action="rates-direct" aria-pressed="${!!S.ratesLive}">${S.ratesLive ? 'Arrêter le suivi' : 'Suivre en direct, moteur tournant'}</button>`;
+  if (!max && !codeRates && !S.ratesLive) return `<section class="carte" id="ratesCarte"><h2>Ratés d'allumage par cylindre</h2>
+    <p class="note">Aucun raté compté. Le moteur tremble ? Suis les compteurs en direct pour trouver le cylindre en cause.</p>${bouton}</section>`;
   const pire = r.rates.reduce((a, c) => (c.trajet || 0) + (c.moyenne || 0) > (a.trajet || 0) + (a.moyenne || 0) ? c : a);
-  return `<section class="carte"><h2>Ratés d'allumage par cylindre</h2>
-    <p class="note">${max ? `Le cylindre ${pire.n} rate le plus. ` : 'Aucun raté compté sur les derniers trajets : le défaut est peut-être ancien. '}Sur certaines voitures, les cylindres sont numérotés dans l'ordre d'allumage.</p>
+  return `<section class="carte" id="ratesCarte"><h2>Ratés d'allumage par cylindre${S.ratesLive ? ' <span class="direct-pastille">En direct</span>' : ''}</h2>
+    <p class="note">${S.ratesLive ? 'Moteur tournant : le compteur « ce trajet » monte quand un cylindre rate. ' : ''}${max ? `Le cylindre ${pire.n} rate le plus. ` : 'Aucun raté compté sur les derniers trajets : le défaut est peut-être ancien. '}Sur certaines voitures, les cylindres sont numérotés dans l'ordre d'allumage.</p>
     <ul class="rates">${r.rates.map(c => {
       const t = c.trajet || 0, m = c.moyenne || 0, l = max ? Math.max(t, m) / max * 100 : 0;
       return `<li><span>Cylindre ${c.n}</span><span class="jauge"><span style="width:${l.toFixed(0)}%"${l ? '' : ' hidden'}></span></span>
         <span class="v">${c.trajet != null ? `${nf(t)} ce trajet` : ''}${c.trajet != null && c.moyenne != null ? ' · ' : ''}${c.moyenne != null ? `${nf(m)} en moyenne` : ''}</span></li>`;
-    }).join('')}</ul></section>`;
+    }).join('')}</ul>${bouton}</section>`;
+}
+
+// suivi des ratés en direct : relit les compteurs (service 06) toutes les 1,5 s
+async function basculerRates(){
+  if (S.ratesLive){ await arreterDirect(); return; }
+  if (S.occupe || !S.v || !S.rapport?.rates) return;
+  await arreterDirect();
+  S.ratesLive = true;
+  const v = S.v, r = S.rapport;
+  const maj = () => { const el = $('ratesCarte'); if (el) el.outerHTML = ratesHtml(r); };
+  maj();
+  S.boucleRates = (async () => {
+    while (S.ratesLive && S.v === v){
+      if (!document.hidden){ const l = await v.ratesCylindres(); if (l && S.ratesLive){ r.rates = l; maj(); } }
+      await pause(1500);
+    }
+  })();
 }
 
 const duree = min => min >= 60 ? `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, '0')}` : `${min} min`;
@@ -536,7 +567,7 @@ async function partager(){
 // PDF : la fenêtre d'impression du navigateur propose « Enregistrer en PDF » ; le rapport est mis en page pour le papier
 let titreAvant = '', detailsFermes = [];
 window.addEventListener('beforeprint', () => {
-  if (!S.rapport) return;
+  if (!S.rapport || document.body.classList.contains('impression-garage')) return;
   titreAvant = document.title;
   document.title = 'Diagnostic ' + (S.rapport.infos.marque || 'voiture') + ' ' + new Date(S.rapport.date).toLocaleDateString('fr-FR').replaceAll('/', '-');
   detailsFermes = [...document.querySelectorAll('#rapport .detail[hidden]')];
@@ -544,6 +575,11 @@ window.addEventListener('beforeprint', () => {
   document.body.classList.add('impression');
 });
 window.addEventListener('afterprint', () => {
+  if (document.body.classList.contains('impression-garage')){
+    document.body.classList.remove('impression-garage'); $('impression').innerHTML = '';
+    if (titreAvant) document.title = titreAvant;
+    return;
+  }
   if (titreAvant) document.title = titreAvant;
   detailsFermes.forEach(d => { d.hidden = true; }); detailsFermes = [];
   document.body.classList.remove('impression');
@@ -570,7 +606,7 @@ async function effacer(){
     if (!await S.v.effacer()) throw new Error('La voiture a refusé l\'effacement. Contact mis, moteur coupé ?');
     const n = autres.length ? await effacerCalculateurs(S.v, autres) : 0;
     const h = historique();
-    h.unshift({ type: 'effacement', date: Date.now(), vin: S.infos.vin, marque: S.infos.marque, demo: S.demo, actifs: S.rapport.actifs.map(a => a.cle) });
+    h.unshift({ type: 'effacement', voiture: S.voitureId, date: Date.now(), vin: S.infos.vin, marque: S.infos.marque, demo: S.demo, actifs: S.rapport.actifs.map(a => a.cle) });
     localStorage.setItem('voyant:historique', JSON.stringify(h.slice(0, 60)));
     journal(`# Défauts effacés (moteur${autres.length ? ` + ${n}/${autres.length} calculateurs` : ''})`);
     toast(autres.length && n < autres.length ? `Moteur effacé, ${autres.length - n} calculateur(s) ont refusé. Nouveau diagnostic…` : 'Défauts effacés. Nouveau diagnostic…');
@@ -588,7 +624,7 @@ async function effacer(){
 function historique(){ try { return JSON.parse(localStorage.getItem('voyant:historique')) || []; } catch { return []; } }
 function enregistrerHistorique(r){
   const h = historique();
-  h.unshift({ type: 'diagnostic', date: r.date, vin: r.infos.vin, marque: r.infos.marque, demo: r.demo, n: r.verdict.n, titre: r.verdict.titre,
+  h.unshift({ type: 'diagnostic', voiture: S.voitureId, date: r.date, vin: r.infos.vin, marque: r.infos.marque, demo: r.demo, n: r.verdict.n, titre: r.verdict.titre,
     codes: [...r.codes.map(c => c.code), ...(r.calculateurs || []).flatMap(k => k.codes.map(d => d.code))], actifs: r.actifs.map(a => a.cle) });
   localStorage.setItem('voyant:historique', JSON.stringify(h.slice(0, 60)));
 }
@@ -701,7 +737,7 @@ function verdictBatterie(repos, mini, charge, conso){
 
 // ---------- valeurs en direct ----------
 const ORDRE = [0x0C, 0x0D, 0x05, 0x5C, 0x42, 0x5B, 0x04, 0x11, 0x49, 0x0B, 0x10, 0x0F, 0x46, 0x06, 0x07, 0x08, 0x09, 0x0E, 0x23, 0x2C, 0x2F, 0x52,
-  0x5E, 0x3C, 0x78, 0x33, 0xA6, 0x1F];
+  0x5E, 0x3C, 0x78, 0x85, 0x33, 0xA6, 0x1F];
 async function basculerDirect(){
   if (S.direct) return arreterDirect();
   if (S.occupe || !S.v) return;
@@ -726,6 +762,7 @@ async function basculerDirect(){
   })();
 }
 async function arreterDirect(){
+  if (S.ratesLive){ S.ratesLive = false; await S.boucleRates; S.boucleRates = null; const el = $('ratesCarte'); if (el && S.rapport) el.outerHTML = ratesHtml(S.rapport); }
   S.direct = false;
   if (S.boucle){ await S.boucle; S.boucle = null; }
   $('btnDirect').textContent = 'Démarrer'; $('btnDirect').setAttribute('aria-pressed', 'false');
@@ -761,15 +798,17 @@ async function lireOptions(){
   await arreterDirect();
   S.occupe = true;
   $('optLire').hidden = true; $('optProgression').hidden = false; $('optBarre').style.width = '0';
+  animOpt.demarrer();
   etat('Lecture des options…', 'travail');
   S.codage = new Codage(S.v, gamme, S.infos.vin, { demo: S.demo, journal });
   try {
-    S.options = await S.codage.lireTout((nom, p) => { $('optEtape').textContent = nom + '…'; $('optBarre').style.width = Math.round(p * 100) + '%'; });
+    S.options = await S.codage.lireTout((nom, p) => { $('optEtape').textContent = nom + '…'; $('optBarre').style.width = Math.round(p * 100) + '%'; animOpt.zone(zonePour(nom)); });
   } catch (e){
     journal('! ' + e.message);
     toast(e.message, true);
     S.options = null;
   } finally {
+    animOpt.arreter();
     S.occupe = false;
     $('optProgression').hidden = true;
     etatConnecte();
@@ -856,6 +895,16 @@ async function toutRemettre(){
   else toast(`${diff.length - n} réglage(s) non remis : ${erreur}`, true);
 }
 
+// ---------- garage ----------
+function imprimer(html, titre){
+  $('impression').innerHTML = html;
+  titreAvant = document.title; document.title = titre;
+  document.body.classList.add('impression-garage');
+  window.print();
+}
+const garage = monterGarage({ feuille, toast, historique, iphone: appliIphone, imprimer,
+  apresChangement: () => { if (S.v) afficherDiag(); } });
+
 // ---------- événements ----------
 $('btnConnecter').addEventListener('click', () => connecter(false));
 $('btnDemo').addEventListener('click', () => connecter(true));
@@ -865,7 +914,7 @@ $('btnBatterie').addEventListener('click', testBatterie);
 $('btnLireOptions').addEventListener('click', lireOptions);
 $('etat').addEventListener('click', infosBoitier);
 document.querySelectorAll('.onglets button').forEach(b => b.addEventListener('click', () => vue(b.dataset.vue)));
-document.querySelectorAll('[data-aller]').forEach(b => b.addEventListener('click', () => vue(b.dataset.aller)));
+document.addEventListener('click', e => { const b = e.target.closest('[data-aller]'); if (b) vue(b.dataset.aller); });
 
 $('rapport').addEventListener('click', e => {
   const tete = e.target.closest('.code > button');
@@ -881,6 +930,7 @@ $('rapport').addEventListener('click', e => {
   if (a === 'pdf') window.print();
   if (a === 'effacer') effacer();
   if (a === 'relancer') lancer();
+  if (a === 'rates-direct') basculerRates();
 });
 
 $('optListe').addEventListener('change', e => {

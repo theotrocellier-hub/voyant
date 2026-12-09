@@ -96,6 +96,7 @@ console.log('\nextrait du journal :\n' + log.filter(l => l.startsWith('#')).join
   ok(du?.length === 2 && du[0].code === 'P0301' && du[0].voyant && du[0].statuts.includes('memorise') && du[1].statuts.join() === 'attente', 'défauts moteur en UDS : ' + du?.map(d => d.code + ' ' + d.statuts).join(', '));
   ok((await vu.valeur(0x0C))?.valeur > 700, 'valeurs OK après la lecture UDS');
   ok(await vu.effacer() && (await lireMoteurUds(vu)).length === 0, 'effacement en UDS');
+  ok(Math.abs((await vu.santeBatterie()) - 99.6) < 0.1, 'santé de la batterie de traction (22 F4 B2) : 99,6 %');
 }
 // rien ne répond : message d'aide
 {
@@ -104,4 +105,23 @@ console.log('\nextrait du journal :\n' + log.filter(l => l.startsWith('#')).join
   const vn = new Voiture(new Elm(tn, () => {}));
   let msg = ''; try { await vn.connecter(() => {}); } catch (e){ msg = e.message; }
   ok(/ne répond pas/.test(msg) && /Moto/.test(msg), 'voiture muette : message d\'aide');
+}
+
+// garage : voitures, entretien, rappels
+{
+  const G = await import(R + 'garage.js');
+  const v1 = G.noterConnexion({ vin: 'VF15RRL0H49123456', marque: 'Renault', km: 87412.3 }, false);
+  ok(v1.km === 87412 && v1.nom === 'Renault', 'voiture ajoutée au garage avec son kilométrage');
+  G.noterConnexion({ vin: 'VF15RRL0H49123456', marque: 'Renault', km: 87000 }, false);
+  ok(G.voitures().length === 1 && G.voitures()[0].km === 87412, 'pas de doublon, le kilométrage ne recule pas');
+  const l = G.voitures(); l[0].entretien = { vidange: { date: '2026-01-10', km: 73000 }, ct: { date: '2024-11-01', km: null } };
+  localStorage.setItem('voyant:voitures', JSON.stringify(l));
+  const vid = G.etatPoste(G.voitures()[0], G.ENTRETIEN.find(e => e.k === 'vidange'));
+  ok(vid.etat === 'bientot' && vid.resteKm === 588, 'vidange : bientôt, encore 588 km');
+  ok(G.etatPoste(G.voitures()[0], G.ENTRETIEN.find(e => e.k === 'ct')).etat === 'depasse', 'contrôle technique dépassé');
+  ok(G.etatPoste(G.voitures()[0], G.ENTRETIEN.find(e => e.k === 'distribution')).etat === 'pas-suivi', 'distribution pas suivie par défaut');
+  const rp = G.rappels('VF15RRL0H49123456');
+  ok(rp.length === 2 && rp.some(x => x.startsWith('Vidange')) && rp.some(x => x.startsWith('Contrôle technique')), 'rappels : ' + rp.join(' | '));
+  const h = [{ voiture: 'VF15RRL0H49123456', date: 1 }, { vin: 'VF15RRL0H49123456', date: 2 }, { vin: 'WBS8M9C50J5K12345', date: 3 }];
+  ok(G.historiqueDe(G.voitures()[0], h).length === 2, 'historique filtré par voiture');
 }

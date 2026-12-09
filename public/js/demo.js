@@ -212,6 +212,7 @@ export class TransportDemo {
     const pid = parseInt(m[1], 16);
     if (pid % 0x20 === 0 && pid <= 0xA0) return '62F4' + m[1] + this.supportes(pid);
     if (pid === 0x01) return '7F2231';
+    if (pid === 0xB2) return '62F4B2FE'; // batterie de traction : 99,6 % (exemple de la norme J1979-3)
     const d = this.donnee(pid);
     return d ? '62F4' + m[1] + d : '7F2231';
   }

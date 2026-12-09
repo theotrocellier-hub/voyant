@@ -203,6 +203,8 @@ export const PIDS = {
   0x5E: { nom: 'Consommation instantanée', u: 'L/h', d: 1, f: b => AB(b) / 20 },
   // octet A : capteurs présents ; puis 2 octets par capteur (on affiche le capteur 1)
   0x78: { nom: 'Température d\'échappement', u: '°C', d: 0, f: b => b[0] & 1 ? AB(b.slice(1)) / 10 - 40 : NaN },
+  // octet F : niveau du réservoir d'AdBlue (réactif NOx)
+  0x85: { nom: 'Niveau d\'AdBlue', u: '%', d: 0, f: b => b.length >= 6 ? b[5] * 100 / 255 : NaN },
   0xA6: { nom: 'Kilométrage', u: 'km', d: 0, f: b => (b[0] * 16777216 + b[1] * 65536 + b[2] * 256 + b[3]) / 10 },
 };
 // type d'énergie (PID 51)
@@ -308,6 +310,13 @@ export class Voiture {
       if (!ms.length) break;
       ms.forEach(m => ajouter(base, m));
     }
+  }
+
+  // état de santé de la batterie de traction (électriques et hybrides rechargeables, SAE J1979-3 : 22 F4 B2, A × 100 / 255)
+  async santeBatterie(){
+    if (!this.can) return null;
+    const m = decouper(await this.elm.envoyer('22F4B2', 2500)).find(x => x[0] === 0x62 && x[1] === 0xF4 && x[2] === 0xB2 && x.length >= 4);
+    return m ? m[3] * 100 / 255 : null;
   }
 
   // type d'énergie (essence, diesel, hybride, électrique…), si la voiture le donne

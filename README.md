@@ -34,6 +34,18 @@ Norme OBD commune à toutes les voitures (essence depuis 2001, diesel depuis 200
   - tient compte des alternateurs pilotés.
 - **Animation 3D** pendant le diagnostic (`js/anim3d.js`) : voiture en fil de fer dessinée sur un canvas, sans bibliothèque. La partie lue s'allume (moteur, roues pour l'ABS, habitacle pour l'airbag…). Image fixe si le téléphone demande moins d'animations.
 - Circuit 24 V (camions, cars) reconnu : seuils du test batterie doublés.
+- **Ratés en direct** : depuis le rapport, les compteurs du service 06 sont relus toutes les 1,5 s, moteur tournant.
+- Niveau d'AdBlue (PID 85, octet F). État de santé de la batterie de traction des électriques et hybrides rechargeables (SAE J1979-3, `22 F4 B2`, A × 100 / 255), testé seulement en simulation.
+
+## Onglet Garage
+Module `js/garage.js`. Tout est gardé dans `localStorage`, sous la clé `voyant:voitures`.
+- **Voitures** : ajoutées à la première connexion (clé : VIN), ou à la main. Chacune garde son kilométrage, lu par le PID A6 ou noté à la main.
+- **Entretien** : vidange, filtres, liquide de frein, freins, pneus, bougies, distribution, contrôle technique.
+  - Les intervalles habituels sont réglables pour chaque voiture.
+  - Rappels « Bientôt » ou « À faire » (moins de 1 500 km ou 30 jours), aussi affichés sur la carte de la voiture dans l'onglet Diagnostic.
+- **Historique par voiture**, exportable en PDF par la fenêtre d'impression.
+- **Thème** au choix : automatique, sombre ou clair (`data-theme` sur `<html>`).
+- Animation 3D aussi pendant la lecture des options.
 - Partage du rapport en texte, **PDF** par la fenêtre d'impression (mise en page papier), valeurs en direct, historique local.
 - Bluetooth :
   - après une coupure, 3 essais de reconnexion automatique ;
