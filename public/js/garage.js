@@ -21,6 +21,22 @@ export const ENTRETIEN = [
   { k: 'ct', nom: 'Contrôle technique', km: null, mois: 24 },
 ];
 
+// plaque d'immatriculation : SIV (AB-123-CD) ou ancien format FNI (123 ABC 75), sinon gardée telle quelle
+export function formaterPlaque(s = ''){
+  const t = String(s).toUpperCase().replace(/[^A-Z0-9 -]/g, '').replace(/\s+/g, ' ').trim();
+  let m = t.match(/^([A-Z]{2})[ -]?(\d{3})[ -]?([A-Z]{2})$/);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  m = t.match(/^(\d{1,4})[ -]?([A-Z]{1,3})[ -]?(\d{2,3}|2A|2B)$/);
+  if (m) return `${m[1]} ${m[2]} ${m[3]}`;
+  return t.slice(0, 12);
+}
+const ETOILES = Array.from({ length: 12 }, (_, i) => { const a = i / 12 * Math.PI * 2; return `<circle cx="${(10 + 6.2 * Math.cos(a)).toFixed(2)}" cy="${(10 + 6.2 * Math.sin(a)).toFixed(2)}" r="1.15"/>`; }).join('');
+export function plaqueHtml(p, petite = false){
+  if (!p) return '';
+  return `<span class="plaque${petite ? ' petite' : ''}" role="img" aria-label="Plaque ${esc(p)}"><span class="plaque-ue" aria-hidden="true"><svg viewBox="0 0 20 20" fill="#FFD617">${ETOILES}</svg>F</span><span class="plaque-num" aria-hidden="true">${esc(p)}</span><span class="plaque-fin" aria-hidden="true"></span></span>`;
+}
+export const plaqueDe = id => voitures().find(x => x.id === id)?.plaque || '';
+
 export function voitures(){ try { return JSON.parse(localStorage.getItem(CLE)) || []; } catch { return []; } }
 function sauver(l){ localStorage.setItem(CLE, JSON.stringify(l)); }
 export const idVoiture = (infos, demo) => infos.vin || (infos.marque || 'voiture').toLowerCase() + (demo ? '-demo' : '');
@@ -89,14 +105,15 @@ export function monterGarage({ feuille, toast, historique, iphone, imprimer, apr
     const v = l.find(x => x.id === choisi);
     const parts = [];
     if (l.length > 1) parts.push(`<div class="choix voitures" role="group" aria-label="Voitures">${l.map(x =>
-      `<button type="button" data-g="choisir" data-id="${esc(x.id)}" aria-pressed="${x.id === choisi}">${esc(x.nom)}</button>`).join('')}</div>`);
+      `<button type="button" data-g="choisir" data-id="${esc(x.id)}" aria-pressed="${x.id === choisi}">${esc(x.nom)}${x.plaque ? `<small>${esc(x.plaque)}</small>` : ''}</button>`).join('')}</div>`);
     if (!v){
       parts.push(`<div class="carte"><h2>Aucune voiture pour l'instant</h2>
         <p>Connecte le boîtier une première fois : ta voiture apparaîtra ici, avec son suivi d'entretien et ses diagnostics.</p>
         <button class="bouton large" type="button" data-g="ajouter">Ajouter une voiture à la main</button></div>`);
     } else {
       const hist = historiqueDe(v, historique());
-      parts.push(`<div class="carte"><div class="titre-ligne"><h2>${esc(v.nom)}</h2><button class="bouton petit" type="button" data-g="renommer">Renommer</button></div>
+      parts.push(`<div class="carte"><div class="titre-ligne"><h2>${esc(v.nom)}</h2><button class="bouton petit" type="button" data-g="modifier">Modifier</button></div>
+        ${v.plaque ? `<div class="plaque-ligne">${plaqueHtml(v.plaque)}</div>` : `<button class="lien" type="button" data-g="modifier">Ajouter la plaque d'immatriculation</button>`}
         <dl class="dl-voiture">${v.marque ? `<dt>Marque</dt><dd>${esc(v.marque)}</dd>` : ''}${v.vin ? `<dt>VIN</dt><dd class="mono">${esc(v.vin)}</dd>` : ''}
         <dt>Kilométrage</dt><dd>${v.km != null ? esc(nf(v.km) + ' km') + `<span class="note"> · ${v.kmLu ? 'lu dans la voiture' : 'noté'} le ${esc(dateFr(v.kmDate))}</span>` : 'pas encore noté'}</dd></dl>
         <button class="bouton large" type="button" data-g="km">Noter le kilométrage</button></div>`);
@@ -131,6 +148,7 @@ export function monterGarage({ feuille, toast, historique, iphone, imprimer, apr
   }
 
   const modifier = fn => { const l = voitures(), v = l.find(x => x.id === choisi); if (!v) return; fn(v, l); sauver(l); afficher(); apresChangement(); };
+  const champPlaque = valeur => champ('gPlaque', 'Plaque d\'immatriculation (facultatif)', 'text', valeur, ' placeholder="AB-123-CD" maxlength="12" autocapitalize="characters" autocomplete="off" spellcheck="false" class="saisie-plaque"');
   const champ = (id, label, type, valeur, extra = '') => `<label class="champ"><span>${label}</span><input id="${id}" type="${type}" value="${esc(valeur ?? '')}"${extra}></label>`;
   const lire = id => document.getElementById(id)?.value.trim();
 
@@ -140,18 +158,20 @@ export function monterGarage({ feuille, toast, historique, iphone, imprimer, apr
     if (a === 'choisir'){ choisi = b.dataset.id; afficher(); }
     if (a === 'theme') appliquerTheme(b.dataset.t), afficher();
     if (a === 'ajouter'){
-      const ok = await feuille({ titre: 'Ajouter une voiture', corps: champ('gNom', 'Nom', 'text', '', ' placeholder="Ex. Clio de Théo"') + champ('gKm', 'Kilométrage (facultatif)', 'number', '', ' inputmode="numeric" min="0"'),
+      const ok = await feuille({ titre: 'Ajouter une voiture', corps: champ('gNom', 'Nom', 'text', '', ' placeholder="Ex. Clio de Théo"') + champPlaque('') + champ('gKm', 'Kilométrage (facultatif)', 'number', '', ' inputmode="numeric" min="0"'),
         boutons: [{ texte: 'Annuler', valeur: false }, { texte: 'Ajouter', valeur: true, classe: 'principal' }] });
-      const nom = lire('gNom'), km = +lire('gKm');
+      const nom = lire('gNom'), km = +lire('gKm'), plaque = formaterPlaque(lire('gPlaque'));
       if (!ok || !nom) return;
       const l = voitures(), id = 'manuel-' + Date.now();
-      l.push({ id, vin: '', marque: '', nom, demo: false, km: km > 0 ? km : null, kmDate: km > 0 ? aujourdhui() : null, entretien: {}, vu: Date.now() });
+      l.push({ id, vin: '', marque: '', nom, plaque, demo: false, km: km > 0 ? km : null, kmDate: km > 0 ? aujourdhui() : null, entretien: {}, vu: Date.now() });
       sauver(l); afficher(id); apresChangement();
     }
     if (!v) return;
-    if (a === 'renommer'){
-      const ok = await feuille({ titre: 'Renommer', corps: champ('gNom', 'Nom', 'text', v.nom), boutons: [{ texte: 'Annuler', valeur: false }, { texte: 'Enregistrer', valeur: true, classe: 'principal' }] });
-      const nom = lire('gNom'); if (ok && nom) modifier(x => { x.nom = nom; });
+    if (a === 'modifier'){
+      const ok = await feuille({ titre: 'Modifier la voiture', corps: champ('gNom', 'Nom', 'text', v.nom) + champPlaque(v.plaque),
+        boutons: [{ texte: 'Annuler', valeur: false }, { texte: 'Enregistrer', valeur: true, classe: 'principal' }] });
+      const nom = lire('gNom'), plaque = formaterPlaque(lire('gPlaque'));
+      if (ok && nom) modifier(x => { x.nom = nom; x.plaque = plaque; });
     }
     if (a === 'km'){
       const ok = await feuille({ titre: 'Kilométrage actuel', corps: champ('gKm', 'Kilomètres au compteur', 'number', v.km, ' inputmode="numeric" min="0"'),
@@ -195,7 +215,7 @@ export function monterGarage({ feuille, toast, historique, iphone, imprimer, apr
 // page imprimable : entretien et diagnostics d'une voiture
 function htmlImpression(v, hist){
   const lignes = ENTRETIEN.map(e => ({ e, s: etatPoste(v, e) })).filter(x => x.s.fait);
-  return `<h1>${esc(v.nom)}</h1>
+  return `<h1>${esc(v.nom)}</h1>${v.plaque ? `<p>${plaqueHtml(v.plaque)}</p>` : ''}
     <p>${[v.marque, v.vin && 'VIN ' + v.vin, v.km != null && nf(v.km) + ' km'].filter(Boolean).map(esc).join(' · ')}</p>
     <p class="note">Historique exporté le ${esc(dateFr(aujourdhui()))} avec Voyant.</p>
     <h2>Entretien</h2>

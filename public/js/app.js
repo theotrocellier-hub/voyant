@@ -9,7 +9,7 @@ import { lireVin, MARQUES } from './marques.js';
 import { Codage, optionsPour, MARQUES_OPTIONS } from './options.js';
 import { lireCalculateurs, effacerCalculateurs, profil, lireMoteurUds } from './calculateurs.js';
 import { Scanner3D, zonePour } from './anim3d.js';
-import { monterGarage, noterConnexion, rappels, appliquerTheme } from './garage.js';
+import { monterGarage, noterConnexion, rappels, appliquerTheme, plaqueHtml, plaqueDe } from './garage.js';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -111,7 +111,7 @@ function voitureHtml(i, extra = []){
     i.protocole && ['Protocole', esc(i.protocole)],
     ...extra,
   ].filter(Boolean);
-  return `<div class="nom">${esc(i.marque || 'Voiture connectée')}</div>
+  return `<div class="nom-ligne"><div class="nom">${esc(i.marque || 'Voiture connectée')}</div>${plaqueHtml(i.plaque, true)}</div>
     <dl>${lignes.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
 }
 
@@ -235,7 +235,7 @@ function afficherDiag(){
   $('pret').hidden = !co || S.occupe || !!S.rapport;
   if (co){
     const rp = rappels(S.voitureId);
-    $('voiture').innerHTML = voitureHtml(S.infos) + (rp.length ? `<div class="rappel"><b>Entretien</b><ul>${rp.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+    $('voiture').innerHTML = voitureHtml({ ...S.infos, plaque: plaqueDe(S.voitureId) }) + (rp.length ? `<div class="rappel"><b>Entretien</b><ul>${rp.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
       <button class="lien" type="button" data-aller="garage">Voir le garage</button></div>` : '');
   }
   $('rapport').hidden = !co || !S.rapport;

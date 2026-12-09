@@ -124,4 +124,7 @@ console.log('\nextrait du journal :\n' + log.filter(l => l.startsWith('#')).join
   ok(rp.length === 2 && rp.some(x => x.startsWith('Vidange')) && rp.some(x => x.startsWith('Contrôle technique')), 'rappels : ' + rp.join(' | '));
   const h = [{ voiture: 'VF15RRL0H49123456', date: 1 }, { vin: 'VF15RRL0H49123456', date: 2 }, { vin: 'WBS8M9C50J5K12345', date: 3 }];
   ok(G.historiqueDe(G.voitures()[0], h).length === 2, 'historique filtré par voiture');
+  ok(G.formaterPlaque('ab123cd') === 'AB-123-CD' && G.formaterPlaque(' Ab 123 Cd ') === 'AB-123-CD', 'plaque SIV mise en forme');
+  ok(G.formaterPlaque('123abc75') === '123 ABC 75' && G.formaterPlaque('') === '', 'plaque ancien format, plaque vide');
+  ok(G.plaqueHtml('AB-123-CD').includes('AB-123-CD') && G.plaqueHtml('<b>') .includes('&lt;b&gt;'), 'plaque affichée et échappée');
 }

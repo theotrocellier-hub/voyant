@@ -44,6 +44,7 @@ Module `js/garage.js`. Tout est gardé dans `localStorage`, sous la clé `voyant
   - Les intervalles habituels sont réglables pour chaque voiture.
   - Rappels « Bientôt » ou « À faire » (moins de 1 500 km ou 30 jours), aussi affichés sur la carte de la voiture dans l'onglet Diagnostic.
 - **Historique par voiture**, exportable en PDF par la fenêtre d'impression.
+- **Plaque d'immatriculation** saisie à la main, mise en forme SIV (AB-123-CD) ou FNI (123 ABC 75). Elle s'affiche comme une plaque française dans le Garage, sur la carte de la voiture connectée et dans le PDF.
 - **Thème** au choix : violet (par défaut : verre dépoli sur fond aux reflets violets), sombre, clair ou automatique (`data-theme` sur `<html>`, clé `voyant:theme`).
 - **Voiture 3D en vitrine** sur l'accueil et la carte de la voiture connectée : elle tourne seule et se fait pivoter au doigt. Elle ne tourne que lorsqu'elle est visible.
 - Animation 3D aussi pendant la lecture des options.
