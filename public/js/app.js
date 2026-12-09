@@ -10,7 +10,7 @@ import { Codage, optionsPour, MARQUES_OPTIONS } from './options.js';
 import { lireCalculateurs, effacerCalculateurs, profil, lireMoteurUds } from './calculateurs.js';
 import { Scanner3D, zonePour } from './anim3d.js';
 import { monterValise } from './valise.js';
-import { monterGarage, noterConnexion, rappels, appliquerTheme, plaqueHtml, plaqueDe } from './garage.js';
+import { monterGarage, noterConnexion, voitures, rappels, appliquerTheme, plaqueHtml, plaqueDe } from './garage.js';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -40,11 +40,25 @@ const STATUTS = {
   permanent: { nom: 'Permanent', aide: 'Reste même après un effacement, jusqu\'à ce que la voiture vérifie elle-même la réparation en roulant.' },
 };
 
-function journal(l){ S.journal.push(new Date().toLocaleTimeString('fr-FR') + ' ' + l); if (S.journal.length > 3000) S.journal.splice(0, 500); }
+// lignes répétées regroupées : une boucle qui s'emballe (« > ATRV », « < ERROR » mille fois) ne doit pas effacer le début du journal
+const RJ = { a: null, b: null, n: 0, attente: false };
+function ecrireJ(l){ S.journal.push(new Date().toLocaleTimeString('fr-FR') + ' ' + l); if (S.journal.length > 3000) S.journal.splice(0, 500); }
+function marquerJ(){ RJ.n++; const i = S.journal.length - 1; S.journal[i] = S.journal[i].replace(/ \(×\d+\)$/, '') + ` (×${RJ.n + 1})`; }
+function journal(l){
+  if (RJ.attente){ // la ligne précédente répétait l'avant-dernière : la paire se répète-t-elle ?
+    RJ.attente = false;
+    if (l === RJ.b){ S.journal.pop(); marquerJ(); return; }
+    RJ.a = RJ.avant; RJ.b = RJ.prov; RJ.n = 0; // non : la ligne gardée devient la dernière
+  }
+  if (l === RJ.b){ marquerJ(); return; }
+  ecrireJ(l);
+  if (RJ.a != null && l === RJ.a){ RJ.attente = true; RJ.prov = l; RJ.avant = RJ.b; return; }
+  RJ.a = RJ.b; RJ.b = l; RJ.n = 0;
+}
 
 // ---------- petits outils d'interface ----------
 function etat(texte, mode = ''){ $('etatTexte').textContent = texte; $('etat').className = 'puce ' + mode; }
-function etatConnecte(){ if (S.v) etat((S.infos?.marque || 'Voiture') + (S.demo ? ' · démo' : ' · connectée'), 'connecte'); else etat('Non connecté'); }
+function etatConnecte(){ if (S.v) etat((S.infos?.marque || 'Voiture') + (S.demo ? ' · démo' : S.v.endormie ? ' · contact coupé' : ' · connectée'), 'connecte'); else etat('Non connecté'); }
 
 let minuterieToast;
 function toast(msg, erreur = false){
@@ -121,10 +135,10 @@ function voitureHtml(i, extra = []){
 }
 
 // ---------- connexion ----------
-async function connecter(demo, appareil = null){
+async function connecter(demo, appareil = null, profond = false){
   if (S.t) return;
   const msg = $('connexionMsg');
-  msg.textContent = ''; msg.className = 'message';
+  msg.textContent = ''; msg.className = 'message'; $('btnProfond').hidden = true;
   for (const b of ['btnConnecter', 'btnDemo', 'btnReconnecter']) $(b).disabled = true;
   etat('Connexion…', 'travail');
   const t = demo ? new TransportDemo() : new TransportBle(appareil);
@@ -136,21 +150,25 @@ async function connecter(demo, appareil = null){
     S.elm = new Elm(t, journal);
     S.v = null;
     const v = new Voiture(S.elm);
-    await v.connecter(e => { msg.textContent = e + '…'; etat(e + '…', 'travail'); });
-    msg.textContent = 'Identification de la voiture…';
-    const vin = await v.vin(), tension = await v.tension(), energie = await v.energie();
-    const km = v.pids.has(0xA6) ? (await v.valeur(0xA6))?.valeur : null;
-    const lu = lireVin(vin);
-    S.infos = { vin, marque: lu.marque || localStorage.getItem('voyant:marque:' + (vin || '?')) || '', pays: lu.pays, tension, energie, km,
-      protocole: v.nomProtocole, version: v.version, boitier: t.nom };
-    journal('# Voiture : ' + JSON.stringify(S.infos));
+    await v.connecter(e => { msg.textContent = e + '…'; etat(e + '…', 'travail'); }, { profond });
     if (!demo && t.device?.id) localStorage.setItem('voyant:boitier', JSON.stringify({ id: t.device.id, nom: t.nom }));
-    S.voitureId = noterConnexion(S.infos, demo).id;
+    if (v.endormie){
+      // contact coupé : on reprend la dernière voiture connectée (même boîtier) en attendant que le contact soit mis
+      const derniere = voitures().filter(x => !x.demo).sort((a, b) => (b.vu || 0) - (a.vu || 0))[0];
+      S.infos = { vin: derniere?.vin || '', marque: derniere?.marque || '', pays: '', tension: await v.tension(), energie: '', km: null,
+        protocole: v.nomProtocole, version: v.version, boitier: t.nom, endormie: true };
+      S.voitureId = derniere?.id || noterConnexion(S.infos, demo).id;
+      journal('# Contact coupé : ' + JSON.stringify(S.infos));
+    } else {
+      msg.textContent = 'Identification de la voiture…';
+      await identifier(v, t, demo);
+    }
     valise.oublier();
     S.v = v; S.rapport = null; S.options = null; S.codage = null;
     msg.textContent = '';
     etatConnecte();
     verrouEcran(true);
+    if (v.endormie) guetterContact();
   } catch (e){
     journal('! ' + e.message);
     t.onClose = () => {};
@@ -160,13 +178,56 @@ async function connecter(demo, appareil = null){
     msg.className = 'message erreur';
     if (e.code === 'SANS_BLUETOOTH') msg.textContent = $('sansBt').textContent || 'Ce navigateur ne sait pas utiliser le Bluetooth.';
     else if (e.name === 'NotFoundError') msg.textContent = /cancel/i.test(e.message) ? '' : 'Aucun boîtier trouvé. Vérifie qu\'il est bien branché (sa lumière s\'allume) et que le Bluetooth du téléphone est activé.';
-    else if (e instanceof ErreurVoiture) msg.textContent = e.message;
+    else if (e instanceof ErreurVoiture){
+      msg.textContent = e.message;
+      // rien n'a répondu : proposer d'essayer chaque protocole un par un (voitures anciennes, boîtiers copiés)
+      if (e.muette){ const b = $('btnProfond'); b.hidden = false; b.onclick = () => connecter(false, t.device || appareil, true); }
+    }
     else if (appareil) msg.textContent = 'Le boîtier ne répond pas. Vérifie qu\'il est branché, puis utilise « Connecter ».';
     else msg.textContent = 'Connexion impossible : ' + e.message + '. Débranche et rebranche le boîtier, puis réessaie.';
   } finally {
     for (const b of ['btnConnecter', 'btnDemo', 'btnReconnecter']) $(b).disabled = false;
     afficherDiag(); afficherOptions();
   }
+}
+
+// la voiture est identifiée (VIN, marque, batterie, énergie, kilométrage)
+async function identifier(v, t, demo){
+  const vin = await v.vin(), tension = await v.tension(), energie = await v.energie();
+  const km = v.pids.has(0xA6) ? (await v.valeur(0xA6))?.valeur : null;
+  const lu = lireVin(vin);
+  S.infos = { vin, marque: lu.marque || localStorage.getItem('voyant:marque:' + (vin || '?')) || '', pays: lu.pays, tension, energie, km,
+    protocole: v.nomProtocole, version: v.version, boitier: t.nom };
+  journal('# Voiture : ' + JSON.stringify(S.infos));
+  S.voitureId = noterConnexion(S.infos, demo).id;
+}
+
+// Contact coupé : on regarde régulièrement si la voiture répond (toutes les 4 s pendant 3 min, puis toutes les 15 s
+// jusqu'à 10 min ; au-delà, on arrête pour ne pas réveiller la voiture inutilement : bouton « Réessayer »).
+async function guetterContact(){
+  if (S.guet) return;
+  S.guet = true; S.guetFini = false; afficherDiag();
+  const v = S.v, t0 = Date.now();
+  try {
+    while (S.v === v && v.endormie){
+      const age = Date.now() - t0;
+      if (age > 10 * 60000){ S.guetFini = true; break; }
+      await pause(age < 3 * 60000 ? 4000 : 15000);
+      if (S.v !== v || !v.endormie) break;
+      if (S.occupe || S.reconnexion || document.hidden || valise.enSession()) continue;
+      S.occupe = true;
+      let ok = false;
+      try { ok = await v.reveiller(); } catch (e){ journal('! ' + e.message); } finally { S.occupe = false; }
+      if (ok && S.v === v){
+        journal('# Contact mis : la voiture répond');
+        S.occupe = true;
+        try { await identifier(v, S.t, S.demo); } finally { S.occupe = false; }
+        valise.oublier(); if (S.vue === 'valise') valise.afficher();
+        toast('Contact mis : la voiture répond.');
+        etatConnecte();
+      }
+    }
+  } finally { S.guet = false; afficherDiag(); }
 }
 
 // coupure Bluetooth inattendue : on tente de se reconnecter seul avant d'abandonner
@@ -248,6 +309,13 @@ function afficherDiag(){
     $('voiture').innerHTML = voitureHtml({ ...S.infos, plaque: plaqueDe(S.voitureId) }) + (rp.length ? `<div class="rappel"><b>À prévoir</b><ul>${rp.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
       <button class="lien" type="button" data-aller="garage">Voir le garage</button></div>` : '');
   }
+  const dort = co && !!S.v.endormie;
+  $('btnLancer').disabled = dort; $('btnBatterie').disabled = dort;
+  $('contactCoupe').hidden = !dort;
+  if (dort) $('contactCoupe').innerHTML = (S.guetFini
+    ? 'La voiture ne répond toujours pas : je ne guette plus le contact, pour ne pas user la batterie. Mets le contact, puis touche « Réessayer ».'
+    : 'Contact coupé : le moteur dort, mais le réseau de la voiture répond. Mets le contact (voyants allumés) : je le détecte tout seul. En attendant, la <b>Valise</b> peut lire le boîtier habitacle et les autres calculateurs.')
+    + (S.guetFini ? ' <button class="lien" type="button" id="btnGuet">Réessayer</button>' : '');
   $('rapport').hidden = !co || !S.rapport;
   if (co && S.rapport) rendreRapport(S.rapport);
   $('batterie').hidden = !co || (S.occupe && !S.testBatterie);
@@ -951,6 +1019,7 @@ $('btnLireOptions').addEventListener('click', lireOptions);
 $('etat').addEventListener('click', infosBoitier);
 document.querySelectorAll('.onglets button').forEach(b => b.addEventListener('click', () => vue(b.dataset.vue)));
 document.addEventListener('click', e => { const b = e.target.closest('[data-aller]'); if (b) vue(b.dataset.aller); });
+document.addEventListener('click', e => { if (e.target.id === 'btnGuet') guetterContact(); });
 
 $('rapport').addEventListener('click', e => {
   const tete = e.target.closest('.code > button');

@@ -54,11 +54,20 @@ Module `js/garage.js`. Tout est gardé dans `localStorage`, sous la clé `voyant
 - Bluetooth :
   - après une coupure, 3 essais de reconnexion automatique ;
   - si le navigateur garde l'autorisation (`getDevices`), bouton « Reconnecter » sans passer par la liste.
+- Connexion plus solide (reprise d'OBD iCar Pro) :
+  - le protocole et les réglages de ligne qui ont marché sont retenus et essayés en premier la fois suivante ;
+  - « Recherche approfondie » (1 minute) quand rien ne répond : 14 combinaisons de protocole et de réglages, une par une ;
+  - contact coupé : le réseau CAN répond « NO DATA », la connexion est gardée et l'appli guette le contact (toutes les 4 s pendant 3 min, puis toutes les 15 s jusqu'à 10 min) ;
+  - mode rapide (`01 0C 1`) quand le boîtier le gère.
 
 ## Onglet Valise (calculateur par calculateur)
 - Liste des calculateurs de la marque et du modèle, bouton « Chercher ceux qui répondent ».
 - Pour chacun : identification (références, versions), défauts avec effacement confirmé, valeurs constructeur en lecture seule (base OBDb, choix du modèle et de l'année, lecture en direct).
 - Tests d'actionneurs sur le boîtier habitacle Renault / Dacia (T4 : Clio 4, Captur 1… ; C1A : Clio 5, Sandero 3…) : feux, portes, vitres, essuie-glaces, dégivrage, témoins. Boîtier identifié avant tout envoi, confirmation si la version n'est pas vérifiée, arrêt automatique, bouton « Tout arrêter ». Pas de démarreur, de super-condamnation ni d'alimentation forcée.
+- Boîtier T4 : états en direct (portes, verrouillage, commodos, pédales, batterie, pression et température des pneus), animations lumineuses (tout s'éteint à la fin ; celles qui verrouillent demandent confirmation).
+- Tableau de bord Renault (743 → 763) : témoins, aiguilles, écran, sons, éclairage. Identifié avant (fournisseur GK5 ou ANC, logiciel 0062), arrêt automatique.
+- Autres marques, en lecture seule : boîtiers de carrosserie par famille (PSA, Fiat, VW, Toyota, Ford, GM, Kia / Hyundai, Honda…), y compris en CAN 29 bits, avec les états de carrosserie OBDb traduits ; note quand la prise OBD ne câble pas le bus du boîtier.
+- Ligne K (broche 7) : moteur des BMW d'avant 2001, boîtier habitacle des Clio II et de certaines Kia / Hyundai. Identification et défauts en lecture seule, puis retour au mode OBD normal.
 
 ## Onglet Options (par marque)
 Réglages à activer ou désactiver, rangés dans les calculateurs (`js/options.js`). Les recettes sont reprises d'OBD iCar Pro, qui les tient des bases Renault DDT.
@@ -76,7 +85,8 @@ Réglages à activer ou désactiver, rangés dans les calculateurs (`js/options.
 ## Fichiers
 - `public/js/obd.js` : Bluetooth, file de commandes ELM327, découpage des trames CAN, services OBD.
 - `public/js/demo.js` : Clio 4 simulée (moteur, boîtier T4, compteur) pour le mode démo et les tests.
-- `public/js/valise.js` : onglet Valise (calculateurs, valeurs OBDb, tests d'actionneurs).
+- `public/js/valise.js` : onglet Valise (calculateurs, valeurs OBDb, tests d'actionneurs, états T4, tableau de bord).
+- `public/js/kline.js` : calculateurs en ligne K (initialisation rapide ou à 5 bauds, lecture seule).
 - `public/js/app.js` : interface.
 - `public/sw.js` : réseau d'abord, cache en secours.
 

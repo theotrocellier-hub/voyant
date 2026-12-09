@@ -28,6 +28,52 @@ const BMW = { '01': 'Airbag (ACSM)', '10': 'Passerelle (ZGW)', '12': 'Moteur (co
 const estBmw = m => /^(bmw(?! motorrad)|mini)/.test(norm(m));
 const STANDARD = { '7E1': 'Boîte de vitesses', '7E2': 'Hybride / électrique', '7E3': 'Batterie', '7E4': 'Batterie / gestion hybride' };
 
+// Boîtiers de carrosserie par famille de marques (reprise d'OBD iCar Pro : OBDb, ddt4all, arduino-psa-diag, usages des outils de diagnostic).
+// [tx, rx, ext, nom, options] ; tx sur 4 caractères = CAN 29 bits.
+const FAMILLES = {
+  renault: ['Renault', 'Dacia', 'Alpine'], bmw: ['BMW', 'MINI'], nissan: ['Nissan', 'Infiniti', 'Datsun'], smart: ['Smart'], psa: ['Peugeot', 'Citroen', 'DS', 'Opel'],
+  fca: ['Fiat', 'Jeep', 'Alfa Romeo', 'Chrysler', 'Dodge', 'Ram', 'Maserati', 'Lancia', 'Abarth'],
+  vw: ['Volkswagen', 'Audi', 'Seat', 'Skoda', 'Cupra', 'Porsche', 'Bentley', 'Lamborghini'], toyota: ['Toyota', 'Lexus', 'Scion', 'Daihatsu', 'Suzuki'],
+  ford: ['Ford', 'Lincoln', 'Mazda'], gm: ['Chevrolet', 'GMC', 'Cadillac', 'Buick', 'Holden'], mitsu: ['Mitsubishi'], honda: ['Honda', 'Acura'],
+  volvo: ['Volvo', 'Polestar', 'Lotus'], subaru: ['Subaru'], mg: ['MG'], jlr: ['Land Rover', 'Jaguar'], mb: ['Mercedes', 'Mercedes-Benz'], kia: ['Kia', 'Hyundai', 'Genesis'] };
+export const famille = marque => Object.keys(FAMILLES).find(f => FAMILLES[f].some(m => norm(m) === norm(marque) || norm(marque).startsWith(norm(m) + ' '))) || null;
+const CARROSSERIE = {
+  renault: [['745', '765', '', 'Boîtier habitacle (UCH)'], ['74D', '76D', '', 'Boîtier de servitude (UPC / USM)'], ['743', '763', '', 'Combiné d\'instruments'],
+    ['DA42', '', '', 'Boîtier de servitude (USM, CAN 29 bits)', { tst: 'F2' }], ['DAEF', '', '', 'Boîtier habitacle (PIU, CAN 29 bits)']],
+  nissan: [['745', '765', '', 'Boîtier habitacle (BCM)'], ['743', '763', '', 'Combiné d\'instruments'], ['74D', '76D', '', 'Boîtier de servitude (IPDM)']],
+  smart: [['745', '765', '', 'Boîtier habitacle'], ['743', '763', '', 'Combiné d\'instruments']],
+  psa: [['752', '652', '', 'BSI (boîtier de servitude intelligent)'], ['75F', '65F', '', 'Combiné d\'instruments'], ['742', '642', '', 'Commodo sous volant'],
+    ['75C', '65C', '', 'Alarme'], ['74A', '64A', '', 'Capteur de pluie / luminosité'], ['DA40', '40', '', 'Boîtier de servitude (CAN 29 bits)'],
+    ['620', '504', '', 'Boîtier carrosserie'], ['7A0', '7A1', '', 'BSI (modèles faits par Mitsubishi)'], ['7B0', '7C0', '', 'BSI (modèles faits par Fiat)']],
+  fca: [['DA40', '40', '', 'Body Computer (CAN 29 bits)'], ['752', '652', '', 'Boîtier habitacle (752)'], ['7B0', '7C0', '', 'Boîtier habitacle (7B0)']],
+  vw: [['70E', '778', '', 'Boîtier de réseau de bord (BCM)'], ['710', '77A', '', 'Passerelle'], ['714', '77E', '', 'Combiné d\'instruments']],
+  toyota: [['750', '758', '40', 'Boîtier carrosserie principal'], ['7C0', '', '', 'Combiné d\'instruments'], ['780', '', '', 'Airbag / ceintures'], ['745', '', '', 'Boîtier carrosserie']],
+  ford: [['726', '72E', '', 'Boîtier habitacle (BCM)'], ['720', '728', '', 'Combiné d\'instruments']],
+  gm: [['241', '641', '', 'Boîtier habitacle (BCM)'], ['DA40', '40', '', 'Boîtier habitacle (CAN 29 bits)']],
+  mitsu: [['743', '763', '', 'Boîtier habitacle (ETACS)'], ['6A0', '514', '', 'Boîtier habitacle']],
+  honda: [['DA40', '40', '', 'Boîtier habitacle (CAN 29 bits)'], ['DA60', '60', '', 'Combiné d\'instruments (CAN 29 bits)']],
+  volvo: [['726', '72E', '', 'Boîtier habitacle'], ['745', '765', '', 'Boîtier habitacle (745)'], ['740', '', '', 'Boîtier habitacle (740)']],
+  subaru: [['745', '', '', 'Boîtier habitacle'], ['7C0', '', '', 'Combiné d\'instruments']],
+  mg: [['740', '', '', 'Boîtier habitacle (740)'], ['745', '', '', 'Boîtier habitacle (745)']],
+  jlr: [['726', '72E', '', 'Boîtier habitacle (BCM)']],
+  // Kia / Hyundai : le boîtier habitacle n'est pas au même endroit selon le modèle et l'année
+  kia: [['770', '778', '', 'Boîtier habitacle (IPM)'], ['7A0', '7A8', '', 'Boîtier habitacle / pression des pneus'], ['7A5', '7AD', '', 'Clé mains libres'],
+    ['7B3', '7BB', '', 'Climatisation'], ['7C6', '7CE', '', 'Tableau de bord'], ['7D1', '7D9', '', 'ABS / ESP'], ['7D2', '7DA', '', 'Airbags'],
+    ['7D4', '7DC', '', 'Direction assistée'], ['7C4', '7CC', '', 'Caméra avant'], ['7D0', '7D8', '', 'Radar avant'], ['771', '779', '', 'Calculateur 771'],
+    ['7A1', '7A9', '', 'Calculateur 7A1'], ['7B0', '7B8', '', 'Calculateur 7B0'], ['7B1', '7B9', '', 'Calculateur 7B1'], ['7C0', '7C8', '', 'Calculateur 7C0']],
+  // Mercedes ne publie aucune adresse du boîtier habitacle (SAM) : les adresses les plus courantes, sans garantie
+  mb: [['745', '765', '', 'Calculateur 745'], ['752', '652', '', 'Calculateur 752'], ['726', '', '', 'Calculateur 726'], ['7C0', '', '', 'Calculateur 7C0'],
+    ['DA40', '40', '', 'Calculateur 29 bits 40']],
+};
+// ce que la prise OBD ne permet pas de joindre, selon la marque (câblage des boîtiers OBD Bluetooth)
+export const NOTES = {
+  psa: 'Sur la plupart des Peugeot / Citroën / DS d\'avant 2019 environ, la BSI parle sur un bus de diagnostic séparé (broches 3 et 8 de la prise) que les boîtiers OBD Bluetooth ne câblent pas : seul le moteur répond alors. Les modèles récents sont joignables.',
+  fca: 'Sur beaucoup de Fiat / Alfa Romeo / Lancia d\'avant 2015 environ, le Body Computer est sur un bus séparé (broches 1 et 9) que ce boîtier OBD ne câble pas.',
+  vw: 'Avant 2009 environ (jusqu\'en 2012 sur certains modèles), VW / Audi / Seat / Skoda utilisent des protocoles (TP2.0, KW1281) que les boîtiers ELM327 ne gèrent pas.',
+  ford: 'Sur beaucoup de Ford, le boîtier habitacle est sur le réseau CAN « moyenne vitesse » (broches 3 et 11) que ce boîtier OBD ne câble pas.',
+  gm: 'Sur beaucoup de GM / Opel d\'avant 2017, le boîtier habitacle est sur le réseau « mono-fil » (broche 1) que ce boîtier OBD ne câble pas.',
+  mb: 'Mercedes ne publie pas les adresses de ses calculateurs de carrosserie : l\'appli essaie les plus courantes, sans garantie.' };
+
 // type de panne (3e octet des codes UDS, norme SAE J2012)
 const TYPES = { 0x01: 'défaut électrique', 0x02: 'défaut du signal', 0x04: 'défaut interne', 0x08: 'défaut de communication',
   0x11: 'court-circuit à la masse', 0x12: 'court-circuit au plus', 0x13: 'circuit ouvert', 0x14: 'court-circuit à la masse ou circuit ouvert',
@@ -73,13 +119,22 @@ export async function cibles(marque){
     liste = Object.entries(n).filter(([, c]) => c >= 3).map(([k]) => { const [tx, rx] = k.split('|'); return [tx, rx || null, null, '', '']; });
   }
   const sortie = [], vus = new Set(['7E0']);
-  const ajouter = (tx, rx, type) => {
-    if (tx.length !== 3 || vus.has(tx) || (rx && rx.length !== 3)) return;
-    vus.add(tx);
-    sortie.push({ tx, rx: rx || hex3(parseInt(tx, 16) + 8), id: tx, nom: nomCalc(marque, tx, type) });
+  const ajouter = (tx, rx, type, nom, ext = '', o = {}) => {
+    const x = tx.length === 4;
+    if ((tx.length !== 3 && !x) || (!x && rx && rx.length !== 3)) return;
+    if (!x && !rx) rx = hex3(parseInt(tx, 16) + 8);
+    const id = tx + (ext ? '.' + ext : '') + (x && rx ? '/' + rx : '');
+    if (vus.has(tx + '|' + ext) || vus.has(id)){
+      // même adresse déjà connue sous un nom générique : on garde le nom précis
+      const d = nom && sortie.find(c => c.tx === tx && (c.ext || '') === ext && /^Calculateur /.test(c.nom)); if (d) d.nom = nom;
+      return;
+    }
+    vus.add(tx + '|' + ext); vus.add(id);
+    sortie.push({ tx, rx: rx || '', ext, id, nom: nom || nomCalc(marque, tx, type), ...(o.tst ? { tst: o.tst } : {}), ...(o.pri ? { pri: o.pri } : {}) });
   };
   for (const tx of ['7E1', '7E2', '7E3', '7E4']){ const e = liste.find(x => x[0] === tx && !x[2]); ajouter(tx, e?.[1], e?.[3]); }
   for (const e of liste) if (!e[2]) ajouter(e[0], e[1], e[3]);
+  for (const [tx, rx, ext, nom, o] of CARROSSERIE[famille(marque)] || []) ajouter(tx, rx, '', nom, ext, o);
   return sortie;
 }
 
@@ -105,22 +160,36 @@ export function decoder(ok, type){
   return [...codes.values()];
 }
 
+// un défaut n'est gardé que s'il revient à une 2e lecture, adresse remise à neuf : une réponse égarée
+// (boîtier lent, liaison perturbée) ne peut plus devenir un faux défaut
+export async function confirmer(v, c, q, type, codes){
+  try {
+    v.adresse = null; await v.adresser(c.tx, c.rx, c.ext, c);
+    const r = await v.demander(q, 2500);
+    if (!r?.ok) return codes;
+    const vus = new Set(decoder(r.ok, type).map(d => d.code));
+    return codes.filter(d => vus.has(d.code));
+  } catch { return codes; }
+}
+
 // interroge chaque calculateur ; renvoie ceux qui ont répondu, avec leurs défauts
 export async function lireCalculateurs(v, marque, progres = () => {}){
   const liste = await cibles(marque), trouves = [];
   try {
     for (const [i, c] of liste.entries()){
       progres(c.nom, i / liste.length);
-      await v.adresser(c.tx, c.rx, c.ext);
-      let r = await v.demander('1902FF', 1500), type = c.maison ? 'bmw' : 'uds';
+      try { await v.adresser(c.tx, c.rx, c.ext, c); } catch { continue; }
+      let q = '1902FF', r = await v.demander(q, 1500), type = c.maison ? 'bmw' : 'uds';
       if (!r) continue; // personne à cette adresse
       if (!r.ok && !c.maison){
-        for (const [q, t] of [['1802FF00', 'kwp'], ['17FF00', 'kwp']]){
-          const k = await v.demander(q, 1500);
-          if (k?.ok){ r = k; type = t; break; }
+        for (const [qk, t] of [['1802FF00', 'kwp'], ['17FF00', 'kwp']]){
+          const k = await v.demander(qk, 1500);
+          if (k?.ok){ r = k; type = t; q = qk; break; }
         }
       }
-      trouves.push({ ...c, lisible: !!r.ok, type: r.ok ? type : null, codes: r.ok ? decoder(r.ok, type) : [] });
+      let codes = r.ok ? decoder(r.ok, type) : [];
+      if (codes.length) codes = await confirmer(v, c, q, type, codes);
+      trouves.push({ ...c, lisible: !!r.ok, type: r.ok ? type : null, codes });
     }
   } finally { await v.retablir(); }
   return trouves;
@@ -140,7 +209,7 @@ export async function effacerCalculateurs(v, liste){
   let n = 0;
   try {
     for (const c of liste.filter(x => x.lisible && x.codes.length)){
-      await v.adresser(c.tx, c.rx, c.ext);
+      await v.adresser(c.tx, c.rx, c.ext, c);
       const r = await v.demander(c.type === 'kwp' ? '14FF00' : '14FFFFFF', 4000);
       if (r?.ok) n++;
     }

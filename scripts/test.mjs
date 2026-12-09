@@ -102,7 +102,7 @@ console.log('\nextrait du journal :\n' + log.filter(l => l.startsWith('#')).join
 // rien ne répond : message d'aide
 {
   const tn = new TransportDemo({ uds: true }); await tn.ouvrir();
-  tn.obdUds = () => 'NO DATA'; tn.moteurUds = () => 'NO DATA';
+  tn.obdUds = () => 'CAN ERROR'; tn.moteurUds = () => 'CAN ERROR'; // personne sur le réseau
   const vn = new Voiture(new Elm(tn, () => {}));
   let msg = ''; try { await vn.connecter(() => {}); } catch (e){ msg = e.message; }
   ok(/ne répond pas/.test(msg) && /Moto/.test(msg), 'voiture muette : message d\'aide');
@@ -172,6 +172,51 @@ console.log('\nextrait du journal :\n' + log.filter(l => l.startsWith('#')).join
   ok(await act.lancer(cmd) === 'marche' && act.on.size === 1, 'actionneur maintenu (feux de détresse)');
   await act.sortir();
   ok(act.on.size === 0 && act.timer === null, 'actionneurs : tout arrêté en sortant');
+  // boîtier habitacle en direct, commandes en plus, animations lumineuses
+  ok(info.commandes.some(c => c.id === 0x17 && c.p === '01') && info.commandes.some(c => c.id === 0x38), 'T4 : lève-vitres sans contact et pare-brise chauffant');
+  ok(V.ANIMATIONS.length === 10 && V.ANIMATIONS.filter(x => x.steps.some(st => st.ids.includes('LOCK'))).every(x => x.confirm), 'animations : 10, verrouillage toujours confirmé');
+  const act2 = new V.Actionneurs(v); await act2.entrer();
+  const et = await act2.etats();
+  const puce = n => et.groupes.flatMap(([, l]) => l).find(([x]) => x === n)?.[1];
+  ok(puce('Porte conducteur ouverte') === 1 && puce('Coffre ouvert') === 0 && puce('Commodo : position') === 1, 'états en direct : porte conducteur ouverte, feux de position');
+  ok(et.valeurs.some(([k, x]) => /batterie/.test(k) && x === '12,4 V') && et.valeurs.filter(([k]) => /Pneu/.test(k)).length === 4, 'états en direct : batterie et 4 pneus : ' + et.valeurs.map(x => x[1]).join(', '));
+  const envoyes = []; const avant = v.elm.envoyer.bind(v.elm); v.elm.envoyer = (c, d) => { envoyes.push(c); return avant(c, d); };
+  const morts = await act2.animer({ repeat: 1, steps: [{ ids: ['G', 0x25], s: 0.05 }, { ids: ['B'], s: 0.05 }, { ids: [], s: 0.05 }] });
+  ok(!morts && envoyes.includes('30082000') && envoyes.includes('302520') && envoyes.includes('30082002') && envoyes.includes('302511') && envoyes.at(-1) === '300811', 'animation : clignotant, feux stop, warnings, tout éteint à la fin');
+  v.elm.envoyer = avant;
+  await act2.sortir();
+  // tableau de bord Renault
+  const clu = liste.find(c => c.tx === '743');
+  ok(clu && V.compteurPossible('Renault', clu) && !V.compteurPossible('Peugeot', clu), 'tests du tableau de bord : Renault seulement');
+  const k = new V.Compteur(v); const o = await k.ouvrir();
+  ok(o.verifie && await k.tester({ id: 3, p: [1, 2], ms: 30 }) === 2, 'tableau de bord identifié (GK5, logiciel 0062), test de l\'écran en 2 étapes');
+  await k.fermer();
+}
+
+// autres marques : CAN 29 bits, boîtiers habitacle, ligne K
+{
+  const V = await import(R + 'valise.js'), C = await import(R + 'calculateurs.js'), K = await import(R + 'kline.js');
+  const t = new TransportDemo(); await t.ouvrir();
+  const envoyes = [], e = new Elm(t, () => {}); const avant = e.envoyer.bind(e); e.envoyer = (c, d) => { envoyes.push(c); return avant(c, d); };
+  const v2 = new Voiture(e); await v2.connecter(() => {});
+  envoyes.length = 0; await v2.adresser('DA40', '40');
+  ok(['ATSP7', 'ATCP18', 'ATSHDA40F1', 'ATCRA18DAF140', 'ATFCSH18DA40F1'].every(c => envoyes.includes(c)), '29 bits : ' + envoyes.slice(0, 5).join(' '));
+  envoyes.length = 0; await v2.adresser('DA42', '', '', { tst: 'F2' });
+  ok(envoyes.includes('ATSHDA42F2') && envoyes.includes('ATCRA18DAF242') && !envoyes.includes('ATSP7'), '29 bits, testeur F2 (USM Renault récents)');
+  envoyes.length = 0; await v2.retablir(); await v2.adresser('745', '765');
+  ok(envoyes.includes('ATSP6') && envoyes.includes('ATSH745'), 'retour en 11 bits après un calculateur 29 bits');
+  ok(C.famille('Citroen') === 'psa' && C.famille('Hyundai') === 'kia' && C.famille('MINI') === 'bmw' && !C.famille('Tesla'), 'familles de marques');
+  const pg = await V.calculateursValise('Peugeot', null, 2020);
+  ok(pg.some(c => c.tx === '752' && /BSI/.test(c.nom)) && pg.some(c => c.tx === 'DA40'), 'Peugeot : BSI (752) et boîtier 29 bits');
+  const kia = await V.calculateursValise('Kia', null, 2018);
+  ok(kia.some(c => c.tx === '770' && /IPM/.test(c.nom)), 'Kia : boîtier habitacle IPM');
+  const etats = [...pg, ...kia].flatMap(c => c.mesures.flatMap(m => m.s.map(s => s.n)));
+  ok(etats.length > 0 && etats.some(n => /porte|feu|ceinture/i.test(n)), `états de carrosserie traduits (${etats.length}) : ` + etats.slice(0, 3).join(', '));
+  ok(K.ligneKPossible('BMW') && K.ligneKPossible('Kia') && K.ligneKPossible('Renault') && !K.ligneKPossible('Peugeot'), 'ligne K proposée : BMW, Kia / Hyundai, Clio II');
+  const lk = new K.LigneK(v2);
+  const trouves = await lk.chercher('BMW');
+  envoyes.length = 0; await lk.fin();
+  ok(trouves.length === 0 && envoyes.includes('ATZ') && v2.adresse == null && (await v2.valeur(0x0C))?.valeur > 0, 'ligne K : rien trouvé sur la démo, retour au mode OBD normal');
 }
 
 // boîtier lent : une réponse arrivée après le délai ne doit pas être prise pour la réponse suivante
@@ -183,4 +228,18 @@ console.log('\nextrait du journal :\n' + log.filter(l => l.startsWith('#')).join
   ok(r1 === 'TIMEOUT' && r2.startsWith('12.6V'), 'réponse en retard ignorée, la suivante est la bonne : ' + JSON.stringify(r2));
   e2.tuer();
   ok((await e2.envoyer('ATRV', 1000)).startsWith('ERROR'), 'connexion perdue : plus rien n\'est envoyé');
+}
+
+// connexion plus solide : protocole retenu, mode rapide, contact coupé puis mis
+{
+  ok(JSON.parse(localStorage.getItem('voyant:ligne')).p === '6', 'protocole retenu pour la prochaine fois');
+  const td = new TransportDemo(); await td.ouvrir();
+  const vd = new Voiture(new Elm(td, () => {})); await vd.connecter(() => {});
+  ok(vd.rapide && (await vd.valeur(0x0C))?.valeur > 0, 'mode rapide (01 0C 1) : ' + vd.rapide);
+  const tc = new TransportDemo({ contactCoupe: true }); await tc.ouvrir();
+  const vc = new Voiture(new Elm(tc, () => {})); await vc.connecter(() => {});
+  ok(vc.endormie && /contact coupé/.test(vc.nomProtocole), 'contact coupé : réseau CAN trouvé, pas d\'erreur');
+  ok(!(await vc.reveiller()), 'contact toujours coupé : pas encore de réponse');
+  tc.contactCoupe = false;
+  ok(await vc.reveiller() && !vc.endormie && vc.pids.size > 5, 'contact mis : la voiture répond toute seule');
 }

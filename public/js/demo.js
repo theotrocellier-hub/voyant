@@ -20,8 +20,8 @@ const multi = h => {
 };
 
 export class TransportDemo {
-  constructor({ uds = false } = {}){
-    this.uds = uds; this.dtcUds = [[0x03, 0x01, 0x00, 0x8B], [0x01, 0x71, 0x00, 0x04]]; // P0301 confirmé + voyant, P0171 en attente
+  constructor({ uds = false, contactCoupe = false } = {}){
+    this.uds = uds; this.contactCoupe = contactCoupe; this.dtcUds = [[0x03, 0x01, 0x00, 0x8B], [0x01, 0x71, 0x00, 0x04]]; // P0301 confirmé + voyant, P0171 en attente
     this.onData = () => {}; this.onClose = () => {}; this.nom = 'Démo (Clio 4 simulée)';
     this.debut = Date.now(); this.entete = '7DF'; this.session = {};
     this.v = {
@@ -110,7 +110,9 @@ export class TransportDemo {
     if (c === 'ATDPN') return 'A6';
     if (c.startsWith('ATSH')){ this.entete = c.slice(4); return 'OK'; }
     if (c === 'ATD'){ this.entete = '7DF'; return 'OK'; }
+    if (c === 'ATFI' || c === 'ATSI') return 'BUS INIT: ...ERROR'; // pas de ligne K dans la Clio simulée
     if (c.startsWith('AT')) return 'OK';
+    if (this.contactCoupe && (this.entete === '7DF' || this.entete === '7E0')) return 'NO DATA'; // réseau actif, moteur endormi
     if (this.entete === '745') return this.habitacle(c);
     if (this.entete === '743') return this.compteur(c);
     if (this.entete === '7E0' && /^(10|14|19|22|2E|3E)/.test(c)) return this.moteurUds(c);
@@ -123,6 +125,7 @@ export class TransportDemo {
 
   // diagnostic OBD standard (calculateur moteur)
   obd(c){
+    if (/^01[0-9A-F]{2}1$/.test(c)) c = c.slice(0, 4); // mode rapide (« 01 0C 1 »)
     const v = this.v;
     if (this.uds) return this.obdUds(c);
     if (c === '0100') return (this.cherche ? '' : (this.cherche = true, 'SEARCHING...\r')) + '4100' + this.supportes(0);
@@ -185,6 +188,11 @@ export class TransportDemo {
     if (/^2E00AD[0-9A-F]{2}$/.test(c)){ this.uch['00AD'] = parseInt(c.slice(6), 16); return '6E00AD'; }
     const lire = c.match(/^21(1B|39|5E|5B)$/);
     if (lire) return '61' + lire[1] + hex(this.uch[lire[1]]) + '00';
+    // états en direct : porte conducteur ouverte, position allumée, batterie 12,4 V, pneus ~2,1 bar
+    const ET = { '21': '80000000000000000000', '25': '78000000', '1D': '80', '5A': '00', '4A': '50000000', '14': '00', '2C': '00', '2A': '00', '4B': '00', '2B': '000000', '11': '00',
+      '0C': '04D801', '74': '0000000000000000' + '0118011601150119' + '30312F2F0000' };
+    const et = c.match(/^21(21|25|1D|5A|4A|14|2C|2A|4B|2B|11|0C|74)$/);
+    if (et) return multi('61' + et[1] + ET[et[1]]);
     const ecr = c.match(/^3B(44|14|58|2C)(80|00)$/);
     if (ecr){
       const rec = { 44: ['1B', 0x80], 14: ['39', 0x10], 58: ['5E', 0x80], '2C': ['5B', 0x80] }[ecr[1]];
@@ -204,6 +212,7 @@ export class TransportDemo {
     if (lire) return '62' + lire[1] + hex(this.clu[lire[1]]);
     const ecr = c.match(/^2E(0121|011B|0134|0140)([0-9A-F]{2})$/);
     if (ecr){ this.clu[ecr[1]] = parseInt(ecr[2], 16); return '6E' + ecr[1]; }
+    if (/^300[1-5](20[0-9A-F]{2}|11)$/.test(c)) return '70' + c.slice(2, 6); // tests du tableau de bord
     return '7F' + c.slice(0, 2) + '31';
   }
 
