@@ -70,16 +70,29 @@ export function zonePour(texte = ''){
 
 export class Scanner3D {
   constructor(canvas){
-    this.c = canvas; this.ctx = canvas?.getContext('2d'); this.actives = new Set(['*']); this.raf = 0;
+    this.c = canvas; this.ctx = canvas?.getContext('2d'); this.actives = new Set(['*']); this.raf = 0; this.glisse = 0;
     this.calme = matchMedia('(prefers-reduced-motion: reduce)');
+    // vitrine : on fait tourner la voiture au doigt (glisser à gauche ou à droite)
+    if (canvas){
+      let x0 = null;
+      canvas.addEventListener('pointerdown', e => { if (!this.vitrine) return; x0 = e.clientX; canvas.setPointerCapture(e.pointerId); canvas.classList.add('prise'); });
+      canvas.addEventListener('pointermove', e => {
+        if (x0 == null) return;
+        this.glisse += (e.clientX - x0) * 0.012; x0 = e.clientX;
+        if (this.fixe) this.dessiner(performance.now());
+      });
+      const lacher = () => { x0 = null; canvas.classList.remove('prise'); };
+      canvas.addEventListener('pointerup', lacher); canvas.addEventListener('pointercancel', lacher);
+    }
     addEventListener('resize', () => { if (this.raf || this.fixe) { this.taille(); this.dessiner(performance.now()); } });
   }
   zone(nom){
     this.actives = new Set(GROUPES[nom] || ['*']);
     if (this.fixe) this.dessiner(performance.now());
   }
-  demarrer(){
+  demarrer({ vitrine = false } = {}){
     if (!this.ctx) return;
+    this.vitrine = vitrine;
     this.taille(); this.t0 = performance.now();
     this.fixe = this.calme.matches;
     if (this.fixe){ this.dessiner(this.t0); return; }
@@ -97,7 +110,7 @@ export class Scanner3D {
   }
   dessiner(t){
     const { ctx, W, H, dpr, couleurs: C } = this, dt = t - this.t0;
-    const yaw = this.fixe ? -0.62 : 0.5 + dt * 0.00032, p = 0.34, D = 7.6;
+    const yaw = (this.fixe ? -0.62 : this.vitrine ? -0.75 + dt * 0.00016 : 0.5 + dt * 0.00032) + this.glisse, p = this.vitrine ? 0.3 : 0.34, D = 7.6;
     const f = Math.min(W * 1.22, H * 2.8), cosY = Math.cos(yaw), sinY = Math.sin(yaw), cosP = Math.cos(p), sinP = Math.sin(p);
     const proj = ([x, y, z]) => {
       const X = x * cosY - z * sinY, Z = x * sinY + z * cosY, Y = y - 0.62;
@@ -112,8 +125,16 @@ export class Scanner3D {
     ctx.strokeStyle = C.trait; ctx.lineWidth = dpr;
     for (const [a, b] of SOL){ const A = proj(a), B = proj(b); ctx.globalAlpha = 0.55 * profondeur((A[2] + B[2]) / 2); ctx.beginPath(); ctx.moveTo(A[0], A[1]); ctx.lineTo(B[0], B[1]); ctx.stroke(); }
 
+    // ombre portée sous la voiture
+    const o = proj([0, 0, 0]), ox = proj([2.3, 0, 0]), oz = proj([0, 0, 1.1]);
+    const rx = Math.max(Math.hypot(ox[0] - o[0], ox[1] - o[1]), Math.hypot(oz[0] - o[0], oz[1] - o[1])) * 1.05, ry = rx * 0.22;
+    ctx.save(); ctx.translate(o[0], o[1]); ctx.scale(1, ry / rx);
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
+    g.addColorStop(0, C.accent); g.addColorStop(1, 'transparent');
+    ctx.globalAlpha = 0.16; ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, rx, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+
     // plan de balayage
-    if (!this.fixe){
+    if (!this.fixe && !this.vitrine){
       const s = 2.35 * Math.sin(dt / 900), q = [[s, 0, -1.05], [s, 0, 1.05], [s, 1.55, 1.05], [s, 1.55, -1.05]].map(proj);
       ctx.globalAlpha = 0.1; ctx.fillStyle = C.accent; ctx.beginPath(); q.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.closePath(); ctx.fill();
       ctx.globalAlpha = 0.55; ctx.strokeStyle = C.accent; ctx.lineWidth = 1.2 * dpr; ctx.stroke();

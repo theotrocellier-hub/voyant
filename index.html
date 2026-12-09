@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Voyant – diagnostic auto</title>
   <meta name="description" content="Diagnostic de voiture avec un boîtier OBD2 Bluetooth : codes défaut expliqués en français, effacement, options.">
-  <script>try { const t = localStorage.getItem('voyant:theme'); if (t) document.documentElement.dataset.theme = t; } catch {}</script>
+  <script>try { const t = localStorage.getItem('voyant:theme') || 'violet'; if (t !== 'auto') document.documentElement.dataset.theme = t; } catch {}</script>
   <meta name="theme-color" content="#0F1215" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#F4F5F7" media="(prefers-color-scheme: light)">
   <link rel="manifest" href="manifest.webmanifest">
@@ -41,6 +41,7 @@
       <h1 id="t-diag" class="visuel-cache">Diagnostic</h1>
 
       <div id="connexion" class="carte">
+        <canvas id="vitrine3d" class="vitrine3d" aria-hidden="true"></canvas>
         <h2>Branche le boîtier</h2>
         <ol class="etapes">
           <li>Enfonce le boîtier dans la prise OBD, sous le volant.</li>
@@ -67,6 +68,7 @@
       </div>
 
       <div id="pret" class="carte" hidden>
+        <canvas id="vitrinePret" class="vitrine3d" aria-hidden="true"></canvas>
         <div id="voiture" class="voiture"></div>
         <button id="btnLancer" class="bouton principal large" type="button"><svg><use href="#i-diag"/></svg>Lancer le diagnostic</button>
         <p class="note">Lecture seule : rien n'est modifié dans la voiture.</p>
