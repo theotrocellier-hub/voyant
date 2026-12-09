@@ -83,7 +83,40 @@ export function rappels(id){
   const v = voitures().find(x => x.id === id);
   if (!v) return [];
   return ENTRETIEN.map(e => ({ e, s: etatPoste(v, e) })).filter(x => x.s.etat === 'depasse' || x.s.etat === 'bientot')
-    .map(x => `${x.e.nom} : ${x.s.etat === 'depasse' ? 'à faire' : 'bientôt'} (${texteEcheance(x.s)})`);
+    .map(x => `${x.e.nom} : ${x.s.etat === 'depasse' ? 'à faire' : 'bientôt'} (${texteEcheance(x.s)})`)
+    .concat((v.echeances || []).map(x => ({ x, s: etatEcheance(x) })).filter(({ s }) => s.etat !== 'ok')
+      .map(({ x, s }) => `${x.nom} : ${s.etat === 'depasse' ? 'dépassée' : 'bientôt'} (${s.texte})`));
+}
+
+// ---------- échéances (dates à ne pas rater : assurance, garantie, vignette d'autoroute…) ----------
+export const SUGGESTIONS_ECHEANCES = ['Assurance', 'Garantie constructeur', 'Extension de garantie', 'Vignette autoroute Suisse', 'Vignette autoroute Autriche',
+  'Fin de location (LOA / LLD)', 'Abonnement télépéage', 'Contrôle anti-pollution', 'Révision constructeur'];
+export function etatEcheance(x){
+  const j = Math.round((new Date(x.date + 'T12:00') - Date.now()) / 864e5);
+  const texte = `le ${dateFr(x.date)} · ` + (j < 0 ? `dépassée depuis ${-j} jour${-j > 1 ? 's' : ''}` : j === 0 ? 'aujourd\'hui' : `dans ${j} jour${j > 1 ? 's' : ''}`);
+  return { etat: j < 0 ? 'depasse' : j <= 30 ? 'bientot' : 'ok', jours: j, texte };
+}
+const dansUnAn = d => { const x = new Date((d || aujourdhui()) + 'T12:00'); x.setFullYear(x.getFullYear() + 1); return x.toISOString().slice(0, 10); };
+
+// ---------- sauvegarde : toutes les données de Voyant (clés « voyant: ») dans un fichier ----------
+const clesVoyant = () => Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).filter(k => k?.startsWith('voyant:'));
+export function paquetSauvegarde(){
+  const donnees = {};
+  for (const k of clesVoyant()) donnees[k] = localStorage.getItem(k);
+  return { app: 'voyant', format: 1, date: new Date().toISOString(), donnees };
+}
+export function lireSauvegarde(texte){
+  let p;
+  try { p = JSON.parse(texte); } catch { throw new Error('Ce fichier n\'est pas une sauvegarde Voyant (illisible).'); }
+  if (p?.app !== 'voyant' || p.format !== 1 || typeof p.donnees !== 'object' || !p.donnees) throw new Error('Ce fichier n\'est pas une sauvegarde Voyant.');
+  const donnees = {};
+  for (const [k, v] of Object.entries(p.donnees)) if (k.startsWith('voyant:') && typeof v === 'string') donnees[k] = v;
+  const compte = k => { try { return JSON.parse(donnees[k] || '[]').length || 0; } catch { return 0; } };
+  return { donnees, date: p.date, voitures: compte(CLE), diagnostics: compte('voyant:historique') };
+}
+export function restaurer(donnees){
+  for (const k of clesVoyant()) localStorage.removeItem(k);
+  for (const [k, v] of Object.entries(donnees)) localStorage.setItem(k, v);
 }
 
 // diagnostics de cette voiture dans l'historique général
@@ -91,6 +124,7 @@ export function historiqueDe(v, h){
   return h.filter(x => x.voiture ? x.voiture === v.id : v.vin ? x.vin === v.vin : x.marque === v.marque && !!x.demo === v.demo);
 }
 
+const ETATS_ECH = { ok: ['À venir', 'c0'], bientot: ['Bientôt', 'c1'], depasse: ['Dépassée', 'c3'] };
 const ETATS = { ok: ['À jour', 'c0'], bientot: ['Bientôt', 'c1'], depasse: ['À faire', 'c3'], inconnu: ['Pas encore noté', ''], 'pas-suivi': ['Pas suivi', ''] };
 
 // ---------- interface de l'onglet ----------
@@ -130,6 +164,15 @@ export function monterGarage({ feuille, toast, historique, iphone, imprimer, apr
             <div class="boutons-ligne"><button class="bouton petit" type="button" data-g="fait" data-k="${e.k}">Noter comme fait</button>
             <button class="bouton petit discret" type="button" data-g="regler" data-k="${e.k}">Intervalle</button></div></li>`;
         }).join('')}</ul></section>`);
+      const ech = (v.echeances || []).slice().sort((a, b) => a.date.localeCompare(b.date));
+      parts.push(`<section class="bloc"><h2 class="titre-bloc">Échéances</h2>
+        <p class="note">Les dates à ne pas rater. Un rappel apparaît dans l'onglet Diagnostic 30 jours avant. Le contrôle technique se suit dans Entretien.</p>
+        ${ech.length ? `<ul class="entretien">${ech.map(x => { const s = etatEcheance(x), [txt, cl] = ETATS_ECH[s.etat];
+          return `<li><div class="ligne1"><b>${esc(x.nom)}</b><span class="pastille ${cl}">${txt}</span></div>
+            <p class="note">${esc(s.texte)}</p>
+            <div class="boutons-ligne"><button class="bouton petit" type="button" data-g="renouveler" data-e="${esc(x.id)}">Renouveler</button>
+            <button class="bouton petit discret" type="button" data-g="ech-modifier" data-e="${esc(x.id)}">Modifier</button></div></li>`; }).join('')}</ul>` : ''}
+        <button class="bouton large discret" type="button" data-g="ech-ajouter">Ajouter une échéance</button></section>`);
       parts.push(`<section class="bloc"><h2 class="titre-bloc">Diagnostics (${hist.length})</h2>
         ${hist.length ? `<ul class="hist">${hist.slice(0, 20).map(x => x.type === 'effacement'
           ? `<li class="eff"><div class="ligne1"><span>${esc(new Date(x.date).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' }))}</span></div><span>Défauts effacés</span></li>`
@@ -144,6 +187,11 @@ export function monterGarage({ feuille, toast, historique, iphone, imprimer, apr
     const theme = localStorage.getItem('voyant:theme') || 'violet';
     parts.push(`<section class="bloc"><h2 class="titre-bloc">Apparence</h2><div class="choix" role="group" aria-label="Thème">${[['violet', 'Violet'], ['sombre', 'Sombre'], ['clair', 'Clair'], ['auto', 'Auto']]
       .map(([k, t]) => `<button type="button" data-g="theme" data-t="${k}" aria-pressed="${theme === k}">${t}</button>`).join('')}</div></section>`);
+    parts.push(`<section class="bloc"><h2 class="titre-bloc">Sauvegarde</h2>
+      <p class="note">Tout est gardé dans ce navigateur : si tu le désinstalles ou vides ses données, tout est perdu. Exporte un fichier de temps en temps (dans Fichiers ou iCloud Drive), il sert aussi à passer sur un autre téléphone.</p>
+      <div class="boutons"><button class="bouton" type="button" data-g="exporter">Exporter</button>
+      <button class="bouton" type="button" data-g="importer">Importer</button></div>
+      <input id="gFichier" type="file" accept="application/json,.json" hidden></section>`);
     zone.innerHTML = parts.join('');
   }
 
@@ -156,6 +204,8 @@ export function monterGarage({ feuille, toast, historique, iphone, imprimer, apr
     const b = e.target.closest('[data-g]'); if (!b) return;
     const a = b.dataset.g, v = voitures().find(x => x.id === choisi);
     if (a === 'choisir'){ choisi = b.dataset.id; afficher(); }
+    if (a === 'exporter') return exporter();
+    if (a === 'importer') return document.getElementById('gFichier').click();
     if (a === 'theme') appliquerTheme(b.dataset.t), afficher();
     if (a === 'ajouter'){
       const ok = await feuille({ titre: 'Ajouter une voiture', corps: champ('gNom', 'Nom', 'text', '', ' placeholder="Ex. Clio de Théo"') + champPlaque('') + champ('gKm', 'Kilométrage (facultatif)', 'number', '', ' inputmode="numeric" min="0"'),
@@ -206,7 +256,60 @@ export function monterGarage({ feuille, toast, historique, iphone, imprimer, apr
         boutons: [{ texte: 'Annuler', valeur: false }, { texte: 'Retirer', valeur: true, classe: 'danger' }] });
       if (ok){ sauver(voitures().filter(x => x.id !== v.id)); choisi = null; afficher(); apresChangement(); }
     }
+    if (a === 'ech-ajouter' || a === 'ech-modifier'){
+      const x = (v.echeances || []).find(e => e.id === b.dataset.e);
+      const ok = await feuille({ titre: x ? 'Modifier l\'échéance' : 'Nouvelle échéance',
+        corps: champ('gEchNom', 'Quoi', 'text', x?.nom || '', ' list="gEchListe" placeholder="Ex. Assurance"')
+          + `<datalist id="gEchListe">${SUGGESTIONS_ECHEANCES.map(t => `<option value="${esc(t)}">`).join('')}</datalist>`
+          + champ('gEchDate', 'Date limite', 'date', x?.date || dansUnAn())
+          + (x ? '<p class="note">Pour la retirer, vide le champ « Quoi » puis enregistre.</p>' : ''),
+        boutons: [{ texte: 'Annuler', valeur: false }, { texte: 'Enregistrer', valeur: true, classe: 'principal' }] });
+      const nom = lire('gEchNom'), date = lire('gEchDate');
+      if (!ok) return;
+      if (x && !nom) return modifier(y => { y.echeances = y.echeances.filter(e => e.id !== x.id); });
+      if (!nom || !date) return toast('Indique le nom et la date.');
+      modifier(y => { y.echeances = (y.echeances || []).filter(e => e.id !== x?.id).concat({ id: x?.id || 'e' + Date.now(), nom: nom.slice(0, 60), date }); });
+    }
+    if (a === 'renouveler'){
+      const x = (v.echeances || []).find(e => e.id === b.dataset.e); if (!x) return;
+      const ok = await feuille({ titre: `Renouveler : ${x.nom}`, corps: champ('gEchDate', 'Nouvelle date limite', 'date', dansUnAn(x.date)),
+        boutons: [{ texte: 'Annuler', valeur: false }, { texte: 'Enregistrer', valeur: true, classe: 'principal' }] });
+      const date = lire('gEchDate');
+      if (ok && date){ modifier(y => { y.echeances = y.echeances.map(e => e.id === x.id ? { ...e, date } : e); }); toast(`${x.nom} : renouvelée.`); }
+    }
     if (a === 'pdf') imprimer(htmlImpression(v, historiqueDe(v, historique())), 'Historique ' + v.nom);
+  });
+
+  // export : feuille de partage de l'iPhone (Enregistrer dans Fichiers) si possible, sinon téléchargement
+  async function exporter(){
+    const nom = `voyant-sauvegarde-${aujourdhui()}.json`, json = JSON.stringify(paquetSauvegarde());
+    const fichier = new File([json], nom, { type: 'application/json' });
+    if (navigator.canShare?.({ files: [fichier] })){
+      try { await navigator.share({ files: [fichier], title: 'Sauvegarde Voyant' }); return; } catch (e) { if (e.name === 'AbortError') return; }
+    }
+    const lien = document.createElement('a');
+    lien.href = URL.createObjectURL(fichier); lien.download = nom; document.body.append(lien); lien.click(); lien.remove();
+    setTimeout(() => URL.revokeObjectURL(lien.href), 10000);
+    toast('Sauvegarde téléchargée.');
+  }
+
+  zone.addEventListener('change', async e => {
+    if (e.target.id !== 'gFichier') return;
+    const f = e.target.files?.[0]; e.target.value = '';
+    if (!f) return;
+    let s;
+    try {
+      if (f.size > 5e6) throw new Error('Fichier trop gros pour une sauvegarde Voyant.');
+      s = lireSauvegarde(await f.text());
+    } catch (err) { return toast(err.message, true); }
+    const quand = s.date ? new Date(s.date).toLocaleString('fr-FR', { dateStyle: 'long', timeStyle: 'short' }) : 'date inconnue';
+    const ok = await feuille({ titre: 'Remplacer les données ?',
+      corps: `<p>Sauvegarde du ${esc(quand)} : ${s.voitures} voiture${s.voitures > 1 ? 's' : ''}, ${s.diagnostics} diagnostic${s.diagnostics > 1 ? 's' : ''}.</p>
+        <p class="avert">Les voitures, l'entretien, l'historique et les réglages d'origine des options de ce téléphone seront remplacés par ceux du fichier. La page va se recharger : le boîtier sera déconnecté.</p>`,
+      boutons: [{ texte: 'Annuler', valeur: false }, { texte: 'Remplacer', valeur: true, classe: 'danger' }] });
+    if (!ok) return;
+    restaurer(s.donnees);
+    location.reload();
   });
 
   return { afficher };
@@ -222,6 +325,8 @@ function htmlImpression(v, hist){
     ${lignes.length ? `<table><tr><th>Poste</th><th>Dernière fois</th><th>Prochain</th></tr>${lignes.map(({ e, s }) =>
       `<tr><td>${esc(e.nom)}</td><td>${esc(dateFr(s.fait.date))}${s.fait.km != null ? ' · ' + esc(nf(s.fait.km)) + ' km' : ''}</td><td>${esc(texteEcheance(s))}</td></tr>`).join('')}</table>`
       : '<p>Aucun entretien noté.</p>'}
+    ${v.echeances?.length ? `<h2>Échéances</h2><table><tr><th>Quoi</th><th>Date limite</th></tr>${v.echeances.slice().sort((a, b) => a.date.localeCompare(b.date))
+      .map(x => `<tr><td>${esc(x.nom)}</td><td>${esc(dateFr(x.date))}</td></tr>`).join('')}</table>` : ''}
     <h2>Diagnostics</h2>
     ${hist.length ? `<table><tr><th>Date</th><th>Résultat</th><th>Codes</th></tr>${hist.map(x => `<tr><td>${esc(new Date(x.date).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' }))}</td>
       <td>${esc(x.type === 'effacement' ? 'Défauts effacés' : x.titre)}</td><td>${esc(x.type === 'effacement' ? '' : x.codes.join(', ') || 'Aucun')}</td></tr>`).join('')}</table>`

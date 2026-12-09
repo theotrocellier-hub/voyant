@@ -1,4 +1,5 @@
-const store = {}; globalThis.localStorage = { getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = String(v); } };
+const store = {}; globalThis.localStorage = { getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = String(v); }, removeItem: k => { delete store[k]; },
+  key: i => Object.keys(store)[i] ?? null, get length(){ return Object.keys(store).length; } };
 // fetch('data/…') du navigateur → fichiers du dossier public
 import { readFile } from 'node:fs/promises';
 const vraiFetch = globalThis.fetch;
@@ -126,5 +127,22 @@ console.log('\nextrait du journal :\n' + log.filter(l => l.startsWith('#')).join
   ok(G.historiqueDe(G.voitures()[0], h).length === 2, 'historique filtré par voiture');
   ok(G.formaterPlaque('ab123cd') === 'AB-123-CD' && G.formaterPlaque(' Ab 123 Cd ') === 'AB-123-CD', 'plaque SIV mise en forme');
   ok(G.formaterPlaque('123abc75') === '123 ABC 75' && G.formaterPlaque('') === '', 'plaque ancien format, plaque vide');
+  // échéances
+  const iso = j => new Date(Date.now() + j * 864e5).toISOString().slice(0, 10);
+  ok(G.etatEcheance({ date: iso(10) }).etat === 'bientot' && G.etatEcheance({ date: iso(90) }).etat === 'ok' && G.etatEcheance({ date: iso(-3) }).etat === 'depasse', 'état des échéances');
+  const l2 = G.voitures(); l2[0].echeances = [{ id: 'e1', nom: 'Assurance', date: iso(12) }, { id: 'e2', nom: 'Garantie constructeur', date: iso(400) }];
+  localStorage.setItem('voyant:voitures', JSON.stringify(l2));
+  const rp2 = G.rappels('VF15RRL0H49123456');
+  ok(rp2.some(x => x.startsWith('Assurance : bientôt')) && !rp2.some(x => x.startsWith('Garantie')), 'rappel d\'échéance à 12 jours, pas à 400');
+  // sauvegarde : export, import, restauration
+  localStorage.setItem('voyant:historique', JSON.stringify([{ date: 1 }, { date: 2 }])); localStorage.setItem('autre-appli', 'x');
+  const paquet = G.paquetSauvegarde();
+  ok(paquet.app === 'voyant' && paquet.donnees['voyant:voitures'] && !('autre-appli' in paquet.donnees), 'export : seulement les données de Voyant');
+  const lu = G.lireSauvegarde(JSON.stringify(paquet));
+  ok(lu.voitures === 1 && lu.diagnostics === 2, 'import : sauvegarde reconnue (1 voiture, 2 diagnostics)');
+  let refus = 0; for (const t of ['pas du json', '{"app":"autre"}', '{"app":"voyant","format":1,"donnees":null}']) { try { G.lireSauvegarde(t); } catch { refus++; } }
+  ok(refus === 3, 'import : fichiers invalides refusés');
+  localStorage.setItem('voyant:theme', 'clair'); G.restaurer(lu.donnees);
+  ok(localStorage.getItem('voyant:theme') === null && G.voitures().length === 1 && localStorage.getItem('autre-appli') === 'x', 'restauration : remplace les données de Voyant seulement');
   ok(G.plaqueHtml('AB-123-CD').includes('AB-123-CD') && G.plaqueHtml('<b>') .includes('&lt;b&gt;'), 'plaque affichée et échappée');
 }

@@ -45,6 +45,8 @@ Module `js/garage.js`. Tout est gardé dans `localStorage`, sous la clé `voyant
   - Rappels « Bientôt » ou « À faire » (moins de 1 500 km ou 30 jours), aussi affichés sur la carte de la voiture dans l'onglet Diagnostic.
 - **Historique par voiture**, exportable en PDF par la fenêtre d'impression.
 - **Plaque d'immatriculation** saisie à la main, mise en forme SIV (AB-123-CD) ou FNI (123 ABC 75). Elle s'affiche comme une plaque française dans le Garage, sur la carte de la voiture connectée et dans le PDF.
+- **Échéances** par voiture (assurance, garantie, vignette d'autoroute…) : rappel 30 jours avant dans l'onglet Diagnostic, bouton « Renouveler ».
+- **Sauvegarde** : exporte toutes les clés `voyant:` dans un fichier JSON (feuille de partage de l'iPhone, sinon téléchargement). L'import vérifie le fichier, demande confirmation, remplace les données de Voyant puis recharge la page.
 - **Thème** au choix : violet (par défaut : verre dépoli sur fond aux reflets violets), sombre, clair ou automatique (`data-theme` sur `<html>`, clé `voyant:theme`).
 - **Voiture 3D en vitrine** sur l'accueil et la carte de la voiture connectée : elle tourne seule et se fait pivoter au doigt. Elle ne tourne que lorsqu'elle est visible.
 - Animation 3D aussi pendant la lecture des options.
