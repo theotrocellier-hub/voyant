@@ -409,3 +409,27 @@ select { font: inherit; color: var(--texte); background: var(--surface-2); borde
 .entretien .pastille.c0 { background: var(--ok-fond); color: var(--ok); }
 .entretien .pastille.c1 { background: var(--surveiller-fond); color: var(--surveiller); }
 .entretien .pastille.c3 { background: var(--urgent-fond); color: var(--urgent); }
+
+/* ---------- plaque d'immatriculation (format français) ---------- */
+.plaque {
+  display: inline-flex; align-items: stretch; height: 34px; border-radius: 5px; overflow: hidden; vertical-align: middle; flex: none;
+  background: linear-gradient(180deg, #FFFFFF, #ECEEF1); color: #121212; border: 1.5px solid #1B1B1B;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 4px 10px -4px rgba(0, 0, 0, .35), inset 0 1px 0 #fff;
+  font-family: "DIN Condensed", "DIN Alternate", "Arial Narrow", "Roboto Condensed", system-ui, sans-serif; font-weight: 700;
+}
+.plaque-ue, .plaque-fin { background: #0F3EA8; flex: none; }
+.plaque-ue { width: 20px; display: flex; flex-direction: column; align-items: center; justify-content: space-between; padding: 3px 0 2px; color: #fff; font: 700 11px/1 system-ui, sans-serif; }
+.plaque-ue svg { width: 15px; height: 15px; }
+.plaque-fin { width: 10px; }
+.plaque-num { display: flex; align-items: center; padding: 3px 10px 0; font-size: 25px; letter-spacing: .05em; white-space: nowrap; }
+.plaque.petite { height: 26px; border-radius: 4px; border-width: 1px; }
+.plaque.petite .plaque-ue { width: 15px; font-size: 8.5px; padding: 2px 0 1px; }
+.plaque.petite .plaque-ue svg { width: 11px; height: 11px; }
+.plaque.petite .plaque-fin { width: 7px; }
+.plaque.petite .plaque-num { font-size: 18px; padding: 2px 7px 0; }
+.plaque-ligne { margin-top: -4px; }
+.nom-ligne { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.choix.voitures button { display: flex; flex-direction: column; align-items: center; gap: 1px; line-height: 1.2; }
+.choix.voitures small { font-size: .72rem; font-weight: 600; letter-spacing: .04em; opacity: .75; }
+.saisie-plaque { text-transform: uppercase; letter-spacing: .06em; font-weight: 650; }
+.plaque { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
