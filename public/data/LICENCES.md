@@ -1,6 +1,6 @@
 # Licences des données reprises
 
-## data/calculateurs.json : OBDb
+## data/calculateurs.json et data/obdb/ : OBDb
 Adresses des calculateurs par marque, tirées des définitions [OBDb](https://github.com/OBDb).
 Licence [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Ce fichier en est une version allégée et reste sous la même licence.
 

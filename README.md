@@ -55,6 +55,11 @@ Module `js/garage.js`. Tout est gardé dans `localStorage`, sous la clé `voyant
   - après une coupure, 3 essais de reconnexion automatique ;
   - si le navigateur garde l'autorisation (`getDevices`), bouton « Reconnecter » sans passer par la liste.
 
+## Onglet Valise (calculateur par calculateur)
+- Liste des calculateurs de la marque et du modèle, bouton « Chercher ceux qui répondent ».
+- Pour chacun : identification (références, versions), défauts avec effacement confirmé, valeurs constructeur en lecture seule (base OBDb, choix du modèle et de l'année, lecture en direct).
+- Tests d'actionneurs sur le boîtier habitacle Renault / Dacia (T4 : Clio 4, Captur 1… ; C1A : Clio 5, Sandero 3…) : feux, portes, vitres, essuie-glaces, dégivrage, témoins. Boîtier identifié avant tout envoi, confirmation si la version n'est pas vérifiée, arrêt automatique, bouton « Tout arrêter ». Pas de démarreur, de super-condamnation ni d'alimentation forcée.
+
 ## Onglet Options (par marque)
 Réglages à activer ou désactiver, rangés dans les calculateurs (`js/options.js`). Les recettes sont reprises d'OBD iCar Pro, qui les tient des bases Renault DDT.
 - **Renault / Dacia, famille Clio 4** (Clio 4 dont RS, Captur 1, Twingo 3, Dacia 2012-2020) :
@@ -71,6 +76,7 @@ Réglages à activer ou désactiver, rangés dans les calculateurs (`js/options.
 ## Fichiers
 - `public/js/obd.js` : Bluetooth, file de commandes ELM327, découpage des trames CAN, services OBD.
 - `public/js/demo.js` : Clio 4 simulée (moteur, boîtier T4, compteur) pour le mode démo et les tests.
+- `public/js/valise.js` : onglet Valise (calculateurs, valeurs OBDb, tests d'actionneurs).
 - `public/js/app.js` : interface.
 - `public/sw.js` : réseau d'abord, cache en secours.
 
@@ -88,7 +94,7 @@ GitHub Pages : https://theotrocellier-hub.github.io/voyant/
 - L'ancienne adresse voyant-diagnostic.netlify.app renvoie vers la nouvelle.
 
 ## Licences des données
-- `data/calculateurs.json` : OBDb, licence CC BY-SA 4.0.
+- `data/calculateurs.json` et `data/obdb/` : OBDb (github.com/OBDb), licence CC BY-SA 4.0.
 - `data/codes-en.json` et `data/marques/` : Wal33D/dtc-database, licence MIT.
 
 Détails dans `public/data/LICENCES.md`.

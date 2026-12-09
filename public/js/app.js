@@ -9,6 +9,7 @@ import { lireVin, MARQUES } from './marques.js';
 import { Codage, optionsPour, MARQUES_OPTIONS } from './options.js';
 import { lireCalculateurs, effacerCalculateurs, profil, lireMoteurUds } from './calculateurs.js';
 import { Scanner3D, zonePour } from './anim3d.js';
+import { monterValise } from './valise.js';
 import { monterGarage, noterConnexion, rappels, appliquerTheme, plaqueHtml, plaqueDe } from './garage.js';
 
 const $ = id => document.getElementById(id);
@@ -81,12 +82,16 @@ function feuille({ titre, corps, boutons }){
 }
 
 function vue(nom){
+  if (nom !== 'valise' && S.vue === 'valise') valise.quitter();
+  S.vue = nom;
   for (const b of document.querySelectorAll('.onglets button')){
     if (b.dataset.vue === nom) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   }
   $('vue-diag').hidden = nom !== 'diag';
   $('vue-options').hidden = nom !== 'options';
   $('vue-garage').hidden = nom !== 'garage';
+  $('vue-valise').hidden = nom !== 'valise';
+  if (nom === 'valise') valise.afficher();
   if (nom === 'options') afficherOptions();
   if (nom === 'garage') garage.afficher(S.voitureId);
   window.scrollTo(0, 0);
@@ -141,6 +146,7 @@ async function connecter(demo, appareil = null){
     journal('# Voiture : ' + JSON.stringify(S.infos));
     if (!demo && t.device?.id) localStorage.setItem('voyant:boitier', JSON.stringify({ id: t.device.id, nom: t.nom }));
     S.voitureId = noterConnexion(S.infos, demo).id;
+    valise.oublier();
     S.v = v; S.rapport = null; S.options = null; S.codage = null;
     msg.textContent = '';
     etatConnecte();
@@ -190,6 +196,7 @@ function deconnecte(t){
   if (S.t !== t) return;
   S.direct = false;
   S.t = S.elm = S.v = S.codage = S.options = null; S.occupe = false;
+  valise.oublier(); if (S.vue === 'valise') valise.afficher();
   etat('Non connecté');
   verrouEcran(false);
   $('progression').hidden = $('optProgression').hidden = true;
@@ -911,6 +918,15 @@ function imprimer(html, titre){
 }
 const garage = monterGarage({ feuille, toast, historique, iphone: appliIphone, imprimer,
   apresChangement: () => { if (S.v) afficherDiag(); } });
+
+// ---------- valise ----------
+const valise = monterValise({
+  etat: () => S, feuille, toast, fiche, journal,
+  async occuper(on){
+    if (on){ await arreterDirect(); S.occupe = true; etat('Valise…', 'travail'); }
+    else { S.occupe = false; etatConnecte(); }
+  },
+});
 
 // ---------- événements ----------
 $('btnConnecter').addEventListener('click', () => connecter(false));

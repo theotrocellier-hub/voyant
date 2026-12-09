@@ -3,7 +3,7 @@ const store = {}; globalThis.localStorage = { getItem: k => store[k] ?? null, se
 // fetch('data/…') du navigateur → fichiers du dossier public
 import { readFile } from 'node:fs/promises';
 const vraiFetch = globalThis.fetch;
-globalThis.fetch = async u => /^data\//.test(u) ? { json: async () => JSON.parse(await readFile(new URL('../public/' + u, import.meta.url), 'utf8')) } : vraiFetch(u);
+globalThis.fetch = async u => /^data\//.test(u) ? { ok: true, json: async () => JSON.parse(await readFile(new URL('../public/' + u, import.meta.url), 'utf8')) } : vraiFetch(u);
 const R = new URL('../public/js/', import.meta.url).href;
 const { Elm, Voiture, decouper, codeDtc } = await import(R + 'obd.js');
 const { TransportDemo } = await import(R + 'demo.js');
@@ -145,4 +145,31 @@ console.log('\nextrait du journal :\n' + log.filter(l => l.startsWith('#')).join
   localStorage.setItem('voyant:theme', 'clair'); G.restaurer(lu.donnees);
   ok(localStorage.getItem('voyant:theme') === null && G.voitures().length === 1 && localStorage.getItem('autre-appli') === 'x', 'restauration : remplace les données de Voyant seulement');
   ok(G.plaqueHtml('AB-123-CD').includes('AB-123-CD') && G.plaqueHtml('<b>') .includes('&lt;b&gt;'), 'plaque affichée et échappée');
+}
+
+// valise : base constructeur, calculateurs, identification, valeurs, tests d'actionneurs
+{
+  const V = await import(R + 'valise.js');
+  ok(V.mesure([0x00, 0xC8], { len: 16, div: 10, unit: 'celsius' }).v === '20' && V.mesure([0x81], { len: 8, sign: true, unit: 'degrees' }).v === '-127', 'décodage OBDb (échelle, signe)');
+  ok(V.mesure([0x01], { len: 8, unit: 'offon' }).v === 'Marche' && V.mesure([0xFF], { len: 8, nullmax: 255 }) === null, 'décodage OBDb (booléen, valeur absente)');
+  ok(V.modeleDuVin('VF15RRL0H49123456', 'Renault') === 'Clio' && V.anneeDuVin('VF15RRL0H49123456') === 2004 && V.anneeDuVin('VF1RJA00X66123456') === 2006, 'modèle et année d\'après le VIN');
+  ok(await V.marqueBase('Citroën') === 'Citroen' && await V.marqueBase('BMW') === 'BMW', 'marque reconnue dans la base');
+  const liste = await V.calculateursValise('Renault', 'Renault-Clio', 2017);
+  const abs = liste.find(c => c.tx === '740');
+  ok(liste[0].tx === '7E0' && abs && abs.mesures.length > 10, `calculateurs Clio : ${liste.length}, ABS avec ${abs?.mesures.length} demandes`);
+  const bmw = await V.calculateursValise('BMW', 'BMW-M4', 2018);
+  ok(bmw.find(c => c.ext === '12')?.mesures.length > 20, 'M4 : valeurs du moteur (adresse étendue 12)');
+  await v.retablir();
+  const cABS = new V.Calculateur(v, abs);
+  ok((await cABS.identifier()).some(([k, x]) => k === 'Référence pièce' && x === '8201234567'), 'identification UDS (démo)');
+  const lus = await cABS.lire(abs.mesures[0]);
+  ok(Array.isArray(lus) && lus.length > 0, 'valeur constructeur lue : ' + lus.map(x => x.n + ' = ' + x.v + (x.u || '')).join(', ').slice(0, 80));
+  await cABS.terminer();
+  const act = new V.Actionneurs(v);
+  const info = await act.entrer();
+  ok(info.famille === 'T4' && info.verifie && !info.commandes.some(c => /démarreur|super-condamnation/i.test(c.n)), 'actionneurs : boîtier T4 reconnu, tests risqués exclus');
+  const cmd = info.commandes.find(c => c.n === 'Feux de détresse');
+  ok(await act.lancer(cmd) === 'marche' && act.on.size === 1, 'actionneur maintenu (feux de détresse)');
+  await act.sortir();
+  ok(act.on.size === 0 && act.timer === null, 'actionneurs : tout arrêté en sortant');
 }
