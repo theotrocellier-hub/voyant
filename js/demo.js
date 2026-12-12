@@ -20,8 +20,9 @@ const multi = h => {
 };
 
 export class TransportDemo {
-  constructor({ uds = false, contactCoupe = false } = {}){
-    this.uds = uds; this.contactCoupe = contactCoupe; this.dtcUds = [[0x03, 0x01, 0x00, 0x8B], [0x01, 0x71, 0x00, 0x04]]; // P0301 confirmé + voyant, P0171 en attente
+  constructor({ uds = false, contactCoupe = false, kadjar = false } = {}){
+    // kadjar : Kadjar essence (boîtier habitacle UDS sans recettes T4, moteur sans 29F5, Stop & Start dans l'USM 74D, version diag 1 / 414 / DB40)
+    this.uds = uds; this.contactCoupe = contactCoupe; this.kadjar = kadjar; this.usm = 0x00; this.dtcUds = [[0x03, 0x01, 0x00, 0x8B], [0x01, 0x71, 0x00, 0x04]]; // P0301 confirmé + voyant, P0171 en attente
     this.onData = () => {}; this.onClose = () => {}; this.nom = 'Démo (Clio 4 simulée)';
     this.debut = Date.now(); this.entete = '7DF'; this.session = {};
     this.v = {
@@ -93,7 +94,8 @@ export class TransportDemo {
   repondre(c){
     const r = this.router(c);
     // valise : les autres lectures constructeur (21 xx, 22 xxxx) reçoivent des valeurs de démonstration stables
-    if (/^7F(21|22)(11|12|31)$/.test(r) && /^(21[0-9A-F]{2}|22[0-9A-F]{4})$/.test(c) && this.entete !== '7DF') return this.constructeur(c);
+    // valeurs constructeur inventées pour la Valise ; jamais pour un réglage (29F5 : absent du moteur de la Clio 4, comme en vrai)
+    if (/^7F(21|22)(11|12|31)$/.test(r) && /^(21[0-9A-F]{2}|22[0-9A-F]{4})$/.test(c) && c !== '2229F5' && this.entete !== '7DF' && !this.kadjar) return this.constructeur(c);
     return r;
   }
   constructeur(c){
@@ -116,6 +118,8 @@ export class TransportDemo {
     if (c === 'ATFI' || c === 'ATSI') return 'BUS INIT: ...ERROR'; // pas de ligne K dans la Clio simulée
     if (c.startsWith('AT')) return 'OK';
     if (this.contactCoupe && (this.entete === '7DF' || this.entete === '7E0')) return 'NO DATA'; // réseau actif, moteur endormi
+    if (this.kadjar && (this.entete === '745' || this.entete === '743')) return this.sessionUds('k' + this.entete, c) || '7F' + c.slice(0, 2) + '11';
+    if (this.kadjar && this.entete === '74D') return this.servitude(c);
     if (this.entete === '745') return this.habitacle(c);
     if (this.entete === '743') return this.compteur(c);
     if (this.entete === '7E0' && /^(10|14|19|22|2E|3E)/.test(c)) return this.moteurUds(c);
@@ -216,6 +220,16 @@ export class TransportDemo {
     const ecr = c.match(/^2E(0121|011B|0134|0140)([0-9A-F]{2})$/);
     if (ecr){ this.clu[ecr[1]] = parseInt(ecr[2], 16); return '6E' + ecr[1]; }
     if (/^300[1-5](20[0-9A-F]{2}|11)$/.test(c)) return '70' + c.slice(2, 6); // tests du tableau de bord
+    return '7F' + c.slice(0, 2) + '31';
+  }
+
+  // boîtier de servitude USM d'un Kadjar : Stop & Start interdit = bit 0x80 de 0153
+  servitude(c){
+    const s = this.sessionUds('usm', c); if (s) return s;
+    if (!this.session.usm) return '7F' + c.slice(0, 2) + '7F';
+    if (c === '2180') return multi('6180' + '8201234567' + hex(1) + ascii('414') + '0102030405' + 'DB40' + '0001');
+    if (c === '220153') return '620153' + hex(this.usm);
+    const w = c.match(/^2E0153([0-9A-F]{2})$/); if (w){ this.usm = parseInt(w[1], 16); return '6E0153'; }
     return '7F' + c.slice(0, 2) + '31';
   }
 
