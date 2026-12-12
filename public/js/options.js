@@ -31,6 +31,44 @@ export function identRenault(b){
   return { ref: hexs(b.slice(2, 7)), diag: b[7], fournisseur: asc(b.slice(8, 11)), materiel: hexs(b.slice(11, 16)), logiciel: hexs(b.slice(16, 18)) };
 }
 
+// Boîtier de servitude 74D / 76D : réglage « interdire le Stop & Start », d'après la base Renault (DDT) analysée par OBD iCar Pro
+// le 2026-12-11. Un boîtier n'est touché que si sa version (diag / fournisseur / logiciel) est dans la liste.
+//  - USM des Kadjar, Mégane 4, Scénic 4, Talisman, Espace 5, Koleos 2 : 220153 / 2E0153, bit 0x80 « E_B_STOPSTARTInhibit » ;
+//  - UPC des Mégane 3, Scénic 3, Laguna 3, Kangoo 2, Master 3 : 220752 / 2E0752, bit 0x01 « C_B_STOPSTARTInhibit » ;
+//  - EMM des Clio 4, Captur 1, Twingo 3 (logiciels 13 à 15) : 216B / 3B6B, bit 0x40 « C_B_STOPSTARTInhibit ».
+export const SS_VERSIONS = {
+  usm: ['1/000/3100', '1/000/4000', '1/414/BA01', '1/414/D300', '1/414/D301', '1/414/D302', '1/414/D303', '1/414/D304', '1/414/D520', '1/414/D540', '1/414/D550', '1/414/DB30',
+    '1/414/DB40', '1/414/DB42', '1/414/DB43', '1/414/DB44', '1/414/DC10', '1/414/DC11', '1/414/DC12', '1/414/DC13', '1/414/DC20', '48/174/B430', '48/174/B510', '64/414/BA02',
+    '64/414/BA30', '64/414/BA35', '64/414/BA40', '64/414/BA50', '64/414/BA60', '64/414/BA61', '64/414/BA62', '64/414/BA63', '64/414/BA64', '64/414/BA65'],
+  upc: ['36/414/B111', '36/414/C140', '36/414/C150', '36/414/D480', '36/414/D490', '36/414/D491', '40/414/C500', '40/414/C550', '50/414/C140', '50/414/C150', '50/414/C160',
+    '54/414/C150', '54/414/C170', '54/414/C180', '54/414/C190', '54/414/C201', '54/414/C600', '54/414/C610', '54/414/C620', '54/414/C630', '58/414/C700', '62/414/C201'],
+  emm: ['8/414/0010', '8/414/0130', '8/414/C131', '8/414/C132', '8/414/C140', '8/414/C150', '8/414/C151', '8/414/C152', '8/414/C153'],
+};
+const asc2 = a => Array.from(a, c => c >= 0x20 && c < 0x7F ? String.fromCharCode(c) : ' ').join('').trim();
+// version d'un boîtier : 21 80 (Renault), sinon 22 F1A0 / F18A / F194 (UDS), comme DDT4All
+async function versionBoitier(c){
+  const b = await c.positif('2180', 3000);
+  if (b && b.length >= 20 && b[1] === 0x80) return { diag: b[7], fournisseur: asc2(b.slice(8, 11)), logiciel: hexs(b.slice(16, 18)) };
+  const a = await c.positif('22F1A0', 2000);
+  if (!a || a.length < 4 || a[1] !== 0xF1 || a[2] !== 0xA0) return null;
+  const s = await c.positif('22F18A', 2500), f = await c.positif('22F194', 2500);
+  return { diag: a[3], fournisseur: s ? asc2(s.slice(3)) : '', logiciel: f ? asc2(f.slice(3)) : '' };
+}
+const versionConnue = (liste, id) => !!id && SS_VERSIONS[liste].some(e => {
+  const [d, s, l] = e.split('/');
+  return +d === id.diag && id.fournisseur.startsWith(s) && id.logiciel.startsWith(l);
+});
+const servitude = (liste, nom) => ({
+  nom, tx: '74D', rx: '76D', sessions: ['10C0'],
+  async reconnaitre(c){
+    const id = await versionBoitier(c);
+    if (!id) return { ok: false, raison: 'identification illisible' };
+    const v = `diag ${id.diag}, fournisseur ${id.fournisseur || '?'}, logiciel ${id.logiciel || '?'}`;
+    if (!versionConnue(liste, id)) return { ok: false, raison: `version absente de la base (${v})` };
+    return { ok: true, id, verifie: true, texte: `${nom}, ${v}` };
+  },
+});
+
 const CALCULATEURS = {
   uch: {
     nom: 'Boîtier habitacle', tx: '745', rx: '765', sessions: ['10C0', '1003'],
@@ -55,6 +93,9 @@ const CALCULATEURS = {
     nom: 'Calculateur moteur', tx: '7E0', rx: '7E8', sessions: ['1003', '10C0'],
     async reconnaitre(){ return { ok: true, verifie: true, texte: 'Calculateur moteur' }; }, // le réglage n'existe que si sa lecture répond
   },
+  usm: servitude('usm', 'Boîtier de servitude (USM)'),
+  upc: servitude('upc', 'Boîtier de servitude (UPC)'),
+  emm: servitude('emm', 'Boîtier d\'énergie (EMM)'),
 };
 
 // ---------- les options ----------
@@ -68,6 +109,16 @@ const OPTIONS_RENAULT = [
   { id: 'ss-moteur', calc: 'moteur', groupe: 'Moteur', nom: 'Stop & Start', remplace: 'ss-uch',
     aide: 'Désactivé, le moteur ne se coupe plus aux arrêts. Gardé par le calculateur moteur, même batterie débranchée.',
     lire: '2229F5', pos: 3, get: b => b & 0x01 ? 0 : 1, cmd: (v, b) => '2E29F5' + hex2(v ? b & 0xFE : b | 0x01), choix: ['Désactivé', 'Actif'], apres: 'Coupe le contact 1 minute puis redémarre.' },
+  // moteurs sans ce réglage (Kadjar essence…) : il est dans le boîtier de servitude
+  { id: 'ss-usm', calc: 'usm', groupe: 'Moteur', nom: 'Stop & Start', remplace: ['ss-uch', 'ss-moteur'],
+    aide: 'Désactivé, le moteur ne se coupe plus aux arrêts. Gardé par le boîtier de servitude, même batterie débranchée.',
+    lire: '220153', pos: 3, get: b => b & 0x80 ? 0 : 1, cmd: (v, b) => '2E0153' + hex2(v ? b & 0x7F : b | 0x80), choix: ['Désactivé', 'Actif'], apres: 'Coupe le contact 1 minute puis redémarre.' },
+  { id: 'ss-upc', calc: 'upc', groupe: 'Moteur', nom: 'Stop & Start', remplace: ['ss-uch', 'ss-moteur', 'ss-usm'],
+    aide: 'Désactivé, le moteur ne se coupe plus aux arrêts. Gardé par le boîtier de servitude, même batterie débranchée.',
+    lire: '220752', pos: 3, get: b => b & 0x01 ? 0 : 1, cmd: (v, b) => '2E0752' + hex2(v ? b & 0xFE : b | 0x01), choix: ['Désactivé', 'Actif'], apres: 'Coupe le contact 1 minute puis redémarre.' },
+  { id: 'ss-emm', calc: 'emm', groupe: 'Moteur', nom: 'Stop & Start', remplace: ['ss-uch', 'ss-moteur', 'ss-usm', 'ss-upc'],
+    aide: 'Désactivé, le moteur ne se coupe plus aux arrêts. Gardé par le boîtier d\'énergie, même batterie débranchée.',
+    lire: '216B', pos: 2, get: b => b & 0x40 ? 0 : 1, cmd: (v, b) => '3B6B' + hex2(v ? b & 0xBF : b | 0x40), choix: ['Désactivé', 'Actif'], apres: 'Coupe le contact 1 minute puis redémarre.' },
   { id: 'vitres', calc: 'uch', groupe: 'Confort', nom: 'Vitres fermées au verrouillage', aide: 'En verrouillant avec la clé, les vitres remontent toutes seules.',
     lire: '211B', pos: 2, ...bit(0x80), cmd: v => '3B44' + (v ? '80' : '00'), choix: ['Non', 'Oui'], apres: 'Coupe le contact 1 minute.' },
   { id: 'bip', calc: 'uch', groupe: 'Confort', nom: 'Bip au verrouillage', aide: 'Un bip confirme le verrouillage par la clé.',
@@ -92,7 +143,7 @@ const OPTIONS_RENAULT = [
 // ---------- marques prises en charge ----------
 export const MARQUES_OPTIONS = [
   { id: 'renault', nom: 'Renault / Dacia', marques: ['Renault', 'Dacia', 'Alpine'],
-    modeles: 'Clio 4 (dont RS), Captur 1, Twingo 3, Dacia de 2012 à 2020, et le Stop & Start des Kadjar, Mégane 4, Scénic 4 et Talisman',
+    modeles: 'Clio 4 (dont RS), Captur 1, Twingo 3, Dacia de 2012 à 2020, et le Stop & Start des Kadjar, Mégane 3 et 4, Scénic 3 et 4, Talisman, Espace 5, Koleos 2, Laguna 3, Kangoo 2 et Master 3',
     options: OPTIONS_RENAULT },
 ];
 export const optionsPour = marque => MARQUES_OPTIONS.find(m => m.marques.includes(marque)) || null;
@@ -116,23 +167,28 @@ export class Codage {
   async positif(req, delai){ const r = await this.demander(req, delai); return Array.isArray(r) ? r : null; }
 
   async entrer(cle){
-    if (this.calc === cle) return;
-    await this.sortir();
     const c = CALCULATEURS[cle];
-    await this.v.adresser(c.tx, c.rx);
-    this.calc = cle;
-    for (const s of c.sessions){
-      const r = await this.demander(s, 2000);
-      if (Array.isArray(r)){ this.fin = s === '10C0' ? '1081' : '1001'; break; }
-      if (r.refus === 0x33) throw new Error(`${c.nom} : accès refusé (passerelle de sécurité ?). Rien n'a été envoyé.`);
-    }
-    if (!this.fin) throw new Error(`${c.nom} : pas de réponse à l'adresse ${c.tx}.`);
-    if (!this.infos[cle]){
-      const rec = await c.reconnaitre(this);
-      this.infos[cle] = rec;
-      this.journal(`# ${c.nom} : ${rec.ok ? rec.texte + (rec.verifie ? '' : ' (version non vérifiée)') : rec.raison}`);
-    }
-    if (!this.infos[cle].ok) throw new Error(`${c.nom} : ${this.infos[cle].raison}. Par sécurité, rien n'a été envoyé.`);
+    // déjà dans ce calculateur, et il a été reconnu : rien à refaire. Un calculateur NON reconnu ne doit jamais
+    // être réutilisé tel quel (avant, la 2e option du même boîtier sautait la vérification)
+    if (this.calc === cle && this.infos[cle]?.ok) return;
+    if (this.infos[cle] && !this.infos[cle].ok) throw new Error(`${c.nom} : ${this.infos[cle].raison}. Par sécurité, rien n'a été envoyé.`);
+    await this.sortir();
+    try {
+      await this.v.adresser(c.tx, c.rx);
+      this.calc = cle;
+      for (const s of c.sessions){
+        const r = await this.demander(s, 2000);
+        if (Array.isArray(r)){ this.fin = s === '10C0' ? '1081' : '1001'; break; }
+        if (r.refus === 0x33) throw new Error(`${c.nom} : accès refusé (passerelle de sécurité ?). Rien n'a été envoyé.`);
+      }
+      if (!this.fin) throw new Error(`${c.nom} : pas de réponse à l'adresse ${c.tx}.`);
+      if (!this.infos[cle]){
+        const rec = await c.reconnaitre(this);
+        this.infos[cle] = rec;
+        this.journal(`# ${c.nom} : ${rec.ok ? rec.texte + (rec.verifie ? '' : ' (version non vérifiée)') : rec.raison}`);
+      }
+      if (!this.infos[cle].ok) throw new Error(`${c.nom} : ${this.infos[cle].raison}. Par sécurité, rien n'a été envoyé.`);
+    } catch (e){ await this.sortir().catch(() => {}); this.calc = null; this.fin = null; throw e; }
   }
   async sortir(){
     if (!this.calc) return;
@@ -147,13 +203,13 @@ export class Codage {
 
   // options présentes sur cette voiture, avec leur état
   async lireTout(progres = () => {}){
-    const opts = this.gamme.options, trouve = [];
+    const opts = this.gamme.options, trouve = [], signales = new Set();
     if (!/^[68]$/.test(this.v.protocole || '')) throw new Error('Ces options n\'existent que sur les voitures en CAN 11 bits (Clio 4 et après) : ta voiture utilise un autre protocole.');
     try {
       for (const [i, o] of opts.entries()){
         progres(CALCULATEURS[o.calc].nom, i / opts.length);
-        if (o.remplace && trouve.some(t => t.id === o.remplace)) continue; // un seul Stop & Start
-        try { await this.entrer(o.calc); } catch (e){ this.journal('! ' + e.message); continue; }
+        if (o.remplace && trouve.some(t => [o.remplace].flat().includes(t.id))) continue; // un seul Stop & Start
+        try { await this.entrer(o.calc); } catch (e){ if (!signales.has(o.calc)) this.journal('! ' + e.message); signales.add(o.calc); continue; }
         if (o.absent?.(this.infos[o.calc].id)) continue;
         const b = await this.octet(o);
         if (b == null) continue;

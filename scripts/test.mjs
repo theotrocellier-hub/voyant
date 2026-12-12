@@ -193,6 +193,28 @@ console.log('\nextrait du journal :\n' + log.filter(l => l.startsWith('#')).join
   await k.fermer();
 }
 
+// Kadjar essence : Stop & Start dans le boîtier de servitude (USM), boîtier habitacle non T4 jamais touché
+{
+  const tk = new TransportDemo({ kadjar: true }); await tk.ouvrir();
+  const envoyes = [], ek = new Elm(tk, () => {}); const av = ek.envoyer.bind(ek); ek.envoyer = (q, d) => { envoyes.push(q); return av(q, d); };
+  const vk = new Voiture(ek); await vk.connecter(() => {});
+  const jk = [], ck = new Codage(vk, optionsPour('Renault'), 'VF1RFE00X12345678', { demo: true, journal: l => jk.push(l) });
+  const ok2 = await ck.lireTout(() => {});
+  ok(ok2.length === 1 && ok2[0].id === 'ss-usm' && ok2[0].choix[ck.valeurs['ss-usm']] === 'Actif', 'Kadjar : Stop & Start trouvé dans l\'USM (' + ok2.map(o => o.id).join() + ')');
+  const lus745 = envoyes.filter((q, i) => /^2[12]/.test(q) && envoyes.slice(0, i).reverse().find(x => x.startsWith('ATSH')) === 'ATSH745');
+  ok(lus745.join() === '2180', 'boîtier habitacle non reconnu : plus rien ne lui est demandé (' + lus745.join() + ')');
+  ok(jk.some(l => /USM\), diag 1, fournisseur 414, logiciel DB40/.test(l)), 'USM identifié avant toute lecture');
+  await ck.changer(ok2[0], 0);
+  ok(tk.usm === 0x80 && ck.valeurs['ss-usm'] === 0, 'Kadjar : Stop & Start désactivé (0153 = 80)');
+  await ck.changer(ok2[0], 1); ok(tk.usm === 0x00, 'Kadjar : Stop & Start réactivé');
+  // version inconnue : rien n'est lu ni écrit
+  const tk2 = new TransportDemo({ kadjar: true }); await tk2.ouvrir();
+  tk2.servitude = function (c){ const s = this.sessionUds('usm', c); if (s) return s; return c === '2180' ? '6180' + '8201234567' + '63' + '343134' + '0102030405' + 'FFFF0001' : '7F' + c.slice(0, 2) + '31'; };
+  const vk2 = new Voiture(new Elm(tk2, () => {})); await vk2.connecter(() => {});
+  const ck2 = new Codage(vk2, optionsPour('Renault'), 'x', { demo: true });
+  ok((await ck2.lireTout(() => {})).length === 0, 'USM de version inconnue : option absente, rien envoyé');
+}
+
 // recherches : défauts en 19 02 AF (repli FF), base OBDb à jour et traduite, « l'essentiel » de la boîte EDC
 {
   const C = await import(R + 'calculateurs.js'), V = await import(R + 'valise.js');

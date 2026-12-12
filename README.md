@@ -75,9 +75,10 @@ Réglages à activer ou désactiver, rangés dans les calculateurs (`js/options.
 - **Renault / Dacia, famille Clio 4** (Clio 4 dont RS, Captur 1, Twingo 3, Dacia 2012-2020) :
   - boîtier habitacle T4 (745 → 765) : Stop & Start, vitres fermées au verrouillage, bip au verrouillage, essuie-glace arrière en marche arrière, warnings au freinage d'urgence ;
   - compteur (743 → 763) : heure, éco-conduite, page température, bip du limiteur ;
-  - Stop & Start dans le calculateur moteur (7E0, 29F5) pour Kadjar, Mégane 4, Scénic 4 et Talisman.
+  - Stop & Start dans le calculateur moteur (7E0, 29F5) pour Kadjar, Mégane 4, Scénic 4 et Talisman (surtout les diesels).
+  - Stop & Start dans le boîtier de servitude (74D → 76D) quand le moteur ne l'a pas (Kadjar essence…) : USM des Kadjar, Mégane 4, Scénic 4, Talisman, Espace 5, Koleos 2 (`0153`, bit 0x80), UPC des Mégane 3, Scénic 3, Laguna 3, Kangoo 2, Master 3 (`0752`, bit 0x01), EMM des Clio 4, Captur, Twingo 3 (`216B` / `3B6B`, bit 0x40). Seulement si la version du boîtier (diag / fournisseur / logiciel, par `2180` ou `F1A0` / `F18A` / `F194`) est dans la liste tirée de la base Renault par OBD iCar Pro (analyse du 11 décembre 2026).
 - Sécurité :
-  - identification du calculateur avant tout envoi (fournisseur et version), sinon rien n'est envoyé ;
+  - identification du calculateur avant tout envoi (fournisseur et version), sinon rien n'est envoyé ; un calculateur non reconnu n'est plus interrogé pour les options suivantes ;
   - batterie d'au moins 11,8 V, moteur coupé ;
   - seul le bit du réglage est modifié, puis il est relu ;
   - valeur d'origine gardée sur le téléphone, avec un bouton « Tout remettre comme à l'origine ».
