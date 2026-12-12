@@ -117,9 +117,19 @@ export class TransportDemo {
     if (c === 'ATRV') return this.tension().toFixed(1) + 'V';
     if (c === 'ATDPN') return 'A6';
     if (c.startsWith('ATSH')){ this.entete = c.slice(4); return 'OK'; }
-    if (c === 'ATD'){ this.entete = '7DF'; return 'OK'; }
+    if (c === 'ATD'){ this.entete = '7DF'; this.h1 = false; return 'OK'; }
+    if (c === 'ATH1' || c === 'ATH0'){ this.h1 = c === 'ATH1'; return 'OK'; }
+    // recherche de tous les calculateurs (en-têtes affichés) : qui répond à « tester present » ?
+    if (c === '3E00' && this.h1 && !this.contactCoupe){
+      const rx = { '7E0': '7E8', '7E1': '7E9', '740': '760', '742': '762', '743': '763', '744': '764', '745': '765', '752': '772', '7B5': '7BD' }[this.entete];
+      if (rx) return rx + '027E00';
+      if (this.entete === 'DA60F1') return '18DAF160027E00';
+      return 'NO DATA';
+    }
     if (c === 'ATFI' || c === 'ATSI') return 'BUS INIT: ...ERROR'; // pas de ligne K dans la Clio simulée
     if (c.startsWith('AT')) return 'OK';
+    // calculateur que seule la recherche complète connaît (radar avant, adresse hors base)
+    if (this.entete === '7B5') return /^1902(FF|AF)$/.test(c) ? '5902FF' : c === '22F197' ? multi('62F197' + ascii('RADAR AV')) : '7F' + c.slice(0, 2) + '11';
     if (this.contactCoupe && (this.entete === '7DF' || this.entete === '7E0')) return 'NO DATA'; // réseau actif, moteur endormi
     if (this.kadjar && (this.entete === '745' || this.entete === '743')) return this.sessionUds('k' + this.entete, c) || '7F' + c.slice(0, 2) + '11';
     if (this.kadjar && this.entete === '74D') return this.servitude(c);
@@ -262,5 +272,50 @@ export class TransportDemo {
     if (pid === 0xB2) return '62F4B2FE'; // batterie de traction : 99,6 % (exemple de la norme J1979-3)
     const d = this.donnee(pid);
     return d ? '62F4' + m[1] + d : '7F2231';
+  }
+}
+
+// Démo d'un camion (norme J1939, 250 kbit/s, 24 V) : ne répond qu'en protocole A, avec les en-têtes sur 4 octets.
+// Moteur : 2 défauts AdBlue actifs (voyant moteur et voyant orange) et 1 défaut passé ; freins : capteur de roue avant gauche.
+export class TransportDemoCamion {
+  constructor(){
+    this.onData = () => {}; this.onClose = () => {}; this.nom = 'Démo (camion simulé)'; this.p = '0';
+    this.vin = 'YS2R4X20009123456'; this.ecritures = [];
+  }
+  async ouvrir(){ await new Promise(r => setTimeout(r, 400)); }
+  fermer(){ setTimeout(() => this.onClose(), 0); }
+  async ecrire(txt){
+    const cmd = txt.replace(/[\s\r]/g, '').toUpperCase();
+    this.ecritures.push(cmd);
+    const rep = this.repondre(cmd);
+    setTimeout(() => this.onData(rep + '\r\r>'), 30 + Math.random() * 40);
+  }
+  repondre(c){
+    const h = n => n.toString(16).toUpperCase().padStart(2, '0');
+    const L = (pgn, sa, octets) => `18 ${pgn.slice(0, 2)} ${pgn.slice(2)} ${h(sa)} ${octets}`;
+    const bam = (sa, octets) => { // transfert en plusieurs trames (TP.BAM), tel que l'ELM327 l'affiche
+      const o = octets.split(' '), l = [h(o.length).padStart(3, '0')];
+      for (let i = 0, n = 1; i < o.length; i += 7, n++) l.push(`1C EB FF ${h(sa)} ${h(n)} ${[...o.slice(i, i + 7), 'FF', 'FF', 'FF', 'FF', 'FF', 'FF'].slice(0, 7).join(' ')}`);
+      return l.join('\r');
+    };
+    if (c === 'ATZ' || c === 'ATI') return '\r\rELM327 v2.3';
+    if (c === 'ATRV') return (27.6 + (Math.random() - 0.5) * 0.1).toFixed(1) + 'V';
+    if (c.startsWith('ATSP')){ this.p = c.slice(4); return 'OK'; }
+    if (c === 'ATDPN') return this.p === 'A' ? 'A' : 'A0';
+    if (c.startsWith('AT')) return 'OK';
+    if (this.p === '0') return 'SEARCHING...\rUNABLE TO CONNECT';
+    if (this.p !== 'A') return 'CAN ERROR';
+    const ascii = t => [...t].map(x => h(x.charCodeAt(0))).join(' ');
+    switch (c){
+      case '00FECA': return [bam(0x00, '44 FF 24 0D 02 05 E1 06 12 01'), L('FECA', 0x03, '00 FF 00 00 00 00 FF FF'),
+        L('FECA', 0x0B, '04 FF 15 03 05 01 FF FF'), L('FECA', 0x17, '00 FF 00 00 00 00 FF FF')].join('\r');
+      case '00FECB': return [L('FECB', 0x00, '00 FF 9D 00 12 03 FF FF'), L('FECB', 0x0B, '00 FF 00 00 00 00 FF FF')].join('\r');
+      case '00FEEC': return bam(0x00, ascii(this.vin + '*'));
+      case '00FEE5': return L('FEE5', 0x00, '80 C4 03 00 FF FF FF FF');
+      case '00FEC1': return L('FEC1', 0x17, '88 BA 4C 07 FF FF FF FF');
+      case '00FEEE': return L('FEEE', 0x00, '7C FF FF FF FF FF FF FF');
+      case '00FE56': return L('FE56', 0x3D, '4E FF FF FF FF FF FF FF');
+      default: return 'NO DATA';
+    }
   }
 }

@@ -3,16 +3,17 @@
 // test batterie, valeurs en direct, historique. Onglet Options : réglages de la voiture à activer ou désactiver.
 
 import { TransportBle, Elm, Voiture, ErreurVoiture, pause, PIDS } from './obd.js';
-import { TransportDemo } from './demo.js';
+import { TransportDemo, TransportDemoCamion } from './demo.js';
 import { fiche, GRAVITES, analyserRecherche, chercherFiches } from './codes.js';
 import { lireVin, MARQUES } from './marques.js';
 import { Codage, optionsPour, MARQUES_OPTIONS, ssAutresPour } from './options.js';
 import { essaiComplet, texteEssai } from './essai.js';
-import { lireCalculateurs, effacerCalculateurs, profil, lireMoteurUds, typePanne } from './calculateurs.js';
+import { lireCalculateurs, effacerCalculateurs, profil, lireMoteurUds, typePanne, balayer, definirTrouves, cibles } from './calculateurs.js';
 import { analyserOccasion, lireKm } from './occasion.js';
 import { Enregistrement, tracer, FENETRE, CLE_ENREG, nfd } from './direct.js';
 import { Scanner3D, zonePour } from './anim3d.js';
 import { monterValise } from './valise.js';
+import { ficheJ1939, FMI, nomAdresse } from './j1939.js';
 import { monterGarage, noterConnexion, voitures, rappels, appliquerTheme, plaqueHtml, plaqueDe } from './garage.js';
 
 const $ = id => document.getElementById(id);
@@ -22,7 +23,7 @@ const fmtV = v => v == null ? '–' : nf(v, 1) + ' V';
 const dateCourte = t => new Date(t).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const dateLongue = t => new Date(t).toLocaleString('fr-FR', { dateStyle: 'long', timeStyle: 'short' });
 const appliIphone = () => window.__obdApp === 'ios';
-const VERSION = 'voyant-v17'; // même nom que le cache de sw.js (vérifié par les tests)
+const VERSION = 'voyant-v18'; // même nom que le cache de sw.js (vérifié par les tests)
 const k24 = v => v > 18 ? 2 : 1; // camions, cars et gros utilitaires : circuit 24 V
 
 const CLE_JOURNAL = 'voyant:journal', MAX_JOURNAL = 4000; // avant S : chargerJournal() s'en sert
@@ -44,7 +45,9 @@ const STATUTS = {
   memorise: { nom: 'Mémorisé', aide: 'Défaut confirmé et enregistré par le calculateur.' },
   attente: { nom: 'En attente', aide: 'Vu une fois, pas encore confirmé. S\'il revient, il sera mémorisé.' },
   permanent: { nom: 'Permanent', aide: 'Reste même après un effacement, jusqu\'à ce que la voiture vérifie elle-même la réparation en roulant.' },
+  passe: { nom: 'Passé', aide: 'Défaut qui n\'est plus actif, gardé en mémoire par le calculateur.' },
 };
+const actifCode = c => c.statuts.some(s => s !== 'permanent' && s !== 'passe');
 
 function lireJson(cle){ try { return JSON.parse(localStorage.getItem(cle)); } catch { return null; } }
 // écriture sur le téléphone qui ne casse jamais ce qui est en cours (mémoire pleine, navigation privée) ; prévient une fois
@@ -174,11 +177,11 @@ async function connecter(demo, appareil = null, profond = false){
   msg.textContent = ''; msg.className = 'message'; $('btnProfond').hidden = true;
   for (const b of ['btnConnecter', 'btnDemo', 'btnReconnecter']) $(b).disabled = true;
   etat('Connexion…', 'travail');
-  const t = demo ? new TransportDemo() : new TransportBle(appareil);
+  const t = demo ? (demo === 'camion' ? new TransportDemoCamion() : new TransportDemo()) : new TransportBle(appareil);
   try {
     if (appareil) msg.textContent = `Recherche de « ${appareil.name || 'ton boîtier'} »…`;
     await t.ouvrir();
-    S.t = t; S.demo = demo;
+    S.t = t; S.demo = !!demo;
     t.onClose = () => perdu(t);
     S.elm = new Elm(t, journal);
     S.v = null;
@@ -234,6 +237,7 @@ async function identifier(v, t, demo){
   journal('# Voiture : ' + JSON.stringify(S.infos));
   S.voitureId = noterConnexion(S.infos, demo).id;
   if (S.infos.marque) remplirMarquesCode(S.infos.marque);
+  definirTrouves(lireJson(cleTrouves()));
 }
 
 // Contact coupé : on regarde régulièrement si la voiture répond (toutes les 4 s pendant 3 min, puis toutes les 15 s
@@ -381,7 +385,11 @@ function afficherDiag(){
       <button class="lien" type="button" data-aller="garage">Voir le garage</button></div>` : '');
   }
   const dort = co && !!S.v.endormie;
+  const lourd = co && !!S.v.j1939;
   $('btnLancer').disabled = dort; $('btnBatterie').disabled = dort; $('btnOccasion').disabled = dort;
+  // poids lourd : diagnostic en lecture seule uniquement (pas de valeurs OBD, de contrôle avant achat ni d'essai voiture)
+  $('btnOccasion').hidden = $('btnEssai').hidden = lourd;
+  $('btnBalayer').hidden = !co || lourd || !S.v.can;
   $('contactCoupe').hidden = !dort;
   if (dort) $('contactCoupe').innerHTML = (S.guetFini
     ? 'La voiture ne répond toujours pas : je ne guette plus le contact, pour ne pas user la batterie. Mets le contact, puis touche « Réessayer ».'
@@ -390,7 +398,7 @@ function afficherDiag(){
   $('rapport').hidden = !co || !S.rapport;
   if (co && S.rapport) rendreRapport(S.rapport);
   $('batterie').hidden = !co || (S.occupe && !S.testBatterie);
-  $('direct').hidden = !(co || S.enreg) || S.occupe && !S.direct;
+  $('direct').hidden = !(co || S.enreg) || S.occupe && !S.direct || lourd && !S.enreg;
   $('btnDirect').disabled = !co;
   afficherHistorique();
 }
@@ -405,9 +413,9 @@ async function lancer(occasion = null){
   afficherDiag();
   $('progression').hidden = false;
   $('progression').querySelector('h2').textContent = occasion ? 'Contrôle avant achat…' : 'Diagnostic en cours…';
-  const v = S.v, autres = can11(v), uds = !!v.uds;
+  const v = S.v, lourd = !!v.j1939, autres = !lourd && v.can && !v.endormie, uds = !!v.uds;
   const AUTRES = occasion ? 'Autres calculateurs et leur VIN' : 'Autres calculateurs (ABS, airbag, boîte…)';
-  const etapes = uds
+  const etapes = lourd ? ['Défauts actifs (DM1)', 'Défauts passés (DM2)', 'Compteurs', 'Explication des codes'] : uds
     ? ['Voyant et défauts du moteur', 'Compteurs et température', ...(autres ? [AUTRES] : []), 'Explication des codes']
     : ['Voyant et tests antipollution', 'Défauts mémorisés', 'Défauts en attente', 'Défauts permanents', 'Conditions au moment de la panne',
       ...(v.can ? ['Ratés d\'allumage par cylindre'] : []), 'Compteurs et température', ...(autres ? [AUTRES] : []), 'Explication des codes'];
@@ -431,7 +439,34 @@ async function lancer(occasion = null){
     const codes = new Map();
     const nonLu = quoi => { if (!r.nonLus.includes(quoi)) r.nonLus.push(quoi); };
     const ajouter = (liste, statut, quoi) => (liste ?? (nonLu(quoi), [])).forEach(c => { if (!codes.has(c)) codes.set(c, { code: c, statuts: [] }); codes.get(c).statuts.push(statut); });
-    if (uds){
+    if (lourd){
+      // poids lourd (J1939) : chaque calculateur donne ses défauts actifs (DM1, avec l'état des voyants) et passés (DM2)
+      const actifs = await etape(() => v.defautsJ1939(1));
+      const passes = await etape(() => v.defautsJ1939(2));
+      if (!actifs) nonLu('défauts actifs (DM1)');
+      r.compteurs = await etape(() => v.compteursJ1939());
+      const par = new Map(), h2 = n => n.toString(16).toUpperCase().padStart(2, '0');
+      const calc = sa => par.get(sa) || par.set(sa, { tx: 'J1939', rx: '', ext: '', id: 'J1939.' + h2(sa), nom: nomAdresse(sa), lisible: true, type: 'j1939', codes: [] }).get(sa);
+      for (const k of actifs || []){
+        const c = calc(k.sa); c.lampes = k.lampes;
+        const lampe = k.lampes.stop ? 3 : k.lampes.alerte || k.lampes.mil ? 2 : 1;
+        for (const d of k.codes){
+          const f = ficheJ1939(d.spn, d.fmi), g = Math.max(f.gravite, lampe);
+          c.codes.push({ code: f.code, type: '', statuts: ['present'], fiche: f, g, conseil: f.conseil, n: d.n });
+        }
+      }
+      for (const k of passes || []) for (const d of k.codes){
+        const f = ficheJ1939(d.spn, d.fmi), c = calc(k.sa);
+        if (c.codes.some(x => x.code === f.code)) continue;
+        c.codes.push({ code: f.code, type: '', statuts: ['passe'], fiche: f, g: 1, n: d.n,
+          conseil: 'Ce défaut n\'est plus actif. S\'il revient souvent, signale-le à l\'atelier.' });
+      }
+      r.calculateurs = [...par.values()];
+      const l = (actifs || []).map(k => k.lampes);
+      r.etat = { voyant: l.some(x => x.mil), stop: l.some(x => x.stop), alerte: l.some(x => x.alerte), nb: (actifs || []).reduce((n, k) => n + k.codes.length, 0), diesel: true, moniteurs: [], sansTests: true };
+      r.j1939 = true;
+      r.codes = [];
+    } else if (uds){
       // voiture récente : défauts lus en UDS ; voyant déduit des défauts si l'état classique n'existe plus
       await etape(async () => {
         r.etat = await v.etat();
@@ -457,7 +492,7 @@ async function lancer(occasion = null){
       r.figee = await etape(() => v.conditions());
       if (v.can) r.rates = await etape(() => v.ratesCylindres());
     }
-    r.compteurs = await etape(async () => {
+    if (!lourd) r.compteurs = await etape(async () => {
       const o = {};
       for (const pid of [0x05, 0x21, 0x4D, 0x31, 0x30, 0x4E, 0xA6, 0x5B, 0x85]) if (v.pids.has(pid)){ const x = await v.valeur(pid); if (x) o[pid] = x; }
       // batteries des électriques et hybrides rechargeables (norme SAE J1979-3) : état de santé en %
@@ -467,7 +502,7 @@ async function lancer(occasion = null){
     r.tension = await v.tension() ?? S.infos.tension;
     S.infos.tension = r.infos.tension = r.tension;
     liaison();
-    r.calculateurs = autres ? await etapeSure(li => lireCalculateurs(v, marque, nom => { li.textContent = 'Autres calculateurs : ' + nom; anim.zone(zonePour(nom)); }, { vin: !!occasion })) : null;
+    if (!lourd) r.calculateurs = autres ? await etapeSure(li => lireCalculateurs(v, marque, nom => { li.textContent = 'Autres calculateurs : ' + nom; anim.zone(zonePour(nom)); }, { vin: !!occasion })) : null;
     await etape(async () => {
       r.codes = await Promise.all([...codes.values()].map(async c => {
         const f = await fiche(c.code, marque);
@@ -477,6 +512,7 @@ async function lancer(occasion = null){
       r.codes.sort((a, b) => rang(a) - rang(b) || b.g - a.g);
       for (const c of r.calculateurs || []){
         const p = profil(c.nom);
+        if (c.type === 'j1939') continue; // fiches déjà faites (SPN / FMI)
         c.codes = await Promise.all(c.codes.map(async d => {
           const f = d.maison ? { code: d.code, titre: `Code ${marque || 'constructeur'} ${d.code}`, gravite: p.g, domaine: c.nom, en: '', connu: false, causes: [],
               explication: `Code propre à ${marque || 'la marque'} : sa signification exacte se lit avec l'outil du constructeur (ISTA chez BMW). Note-le pour le garage.` }
@@ -513,7 +549,7 @@ async function lancer(occasion = null){
 // défauts actifs (moteur : mémorisés ou en attente ; autres calculateurs : tous), avec une clé par défaut
 function actifs(r){
   const l = r.codes.filter(c => c.statuts.some(s => s !== 'permanent')).map(c => ({ cle: c.code, c }));
-  for (const k of r.calculateurs || []) for (const d of k.codes) l.push({ cle: k.id + ':' + d.code, c: d, calc: k });
+  for (const k of r.calculateurs || []) for (const d of k.codes) if (actifCode(d)) l.push({ cle: k.id + ':' + d.code, c: d, calc: k });
   return l;
 }
 
@@ -525,6 +561,7 @@ function verdict(r){
   return v.n >= 2 ? { ...v, texte: v.texte + ' ' + manque } : { n: Math.max(v.n, 1), titre: 'Lecture incomplète', texte: manque };
 }
 function verdictLu(r){
+  if (r.etat?.stop) return { n: 4, titre: 'Arrête-toi', texte: 'Le voyant rouge STOP est allumé sur au moins un calculateur : arrête le véhicule dès que possible sans danger et fais-le réparer avant de repartir.' };
   const temp = r.compteurs?.[0x05]?.valeur;
   const act = r.actifs.map(a => a.c);
   const gmax = Math.max(0, ...act.map(c => c.g));
@@ -544,6 +581,12 @@ function verdictLu(r){
 
 // ce que l'électronique dit du contrôle technique (le reste du véhicule est contrôlé à part)
 function controleTechnique(r){
+  if (r.j1939){
+    const p = [r.etat?.voyant ? 'Le voyant moteur est allumé : contre-visite probable.' : 'Aucun voyant moteur allumé.',
+      'Le contrôle technique des poids lourds vérifie aussi les freins, l\'éclairage, le chronotachygraphe et la carrosserie : Voyant ne lit que l\'électronique.'];
+    if (r.nonLus?.length) p.unshift(`Lecture incomplète (${r.nonLus.join(', ')}) : relance le diagnostic avant de conclure.`);
+    return { n: r.etat?.voyant ? 3 : r.actifs.length || r.nonLus?.length ? 1 : 0, titre: r.etat?.voyant ? 'Pas prêt' : r.actifs.length || r.nonLus?.length ? 'À vérifier' : 'Prêt', points: p };
+  }
   const bloquant = [], verifier = [];
   if (r.etat?.voyant) bloquant.push('Le voyant moteur est allumé : c\'est une contre-visite.');
   for (const k of r.calculateurs || []){
@@ -601,7 +644,7 @@ function rendreRapport(r){
       <ul class="liste">${l.join('')}</ul></section>`);
   } else if (ev) parts.push(`<p class="note centre">Rien de nouveau depuis le diagnostic du ${esc(dateCourte(ev.date))}.</p>`);
 
-  parts.push(`<section class="bloc"><h2 class="titre-bloc">Moteur et antipollution${r.codes.length ? ` (${r.codes.length})` : ''}</h2>
+  if (!r.j1939) parts.push(`<section class="bloc"><h2 class="titre-bloc">Moteur et antipollution${r.codes.length ? ` (${r.codes.length})` : ''}</h2>
     ${r.codes.length ? `<ul class="codes">${r.codes.map(c => codeHtml(c, etiq(c.code))).join('')}</ul>`
       : r.nonLus?.length ? `<div class="carte vide-carte"><p>Aucun défaut trouvé, mais pas lu : ${esc(r.nonLus.join(', '))}.</p></div>`
       : '<div class="carte vide-carte"><p>Aucun défaut moteur, ni mémorisé, ni en attente, ni permanent.</p></div>'}</section>`);
@@ -617,7 +660,7 @@ function rendreRapport(r){
       ${sans.length ? `<p><b class="c0">Sans défaut :</b> ${esc(sans.map(k => k.nom).join(', '))}.</p>` : ''}
       ${muets.length ? `<p class="note">Présents mais défauts non lisibles : ${esc(muets.map(k => k.nom).join(', '))}.</p>` : ''}
       ${!r.calculateurs.length ? '<p class="note">Aucun autre calculateur n\'a répondu.</p>' : ''}
-      <p class="note">Adresses connues pour ${esc(marque)}. Certains calculateurs, selon le modèle, peuvent manquer.</p></section>`);
+      <p class="note">${r.j1939 ? 'Tous les calculateurs qui ont répondu (norme poids lourds J1939).' : `Adresses connues pour ${esc(marque)}. Certains calculateurs, selon le modèle, peuvent manquer : « Chercher tous les calculateurs » les trouve un par un.`}</p></section>`);
   } else {
     parts.push(`<p class="note">Ta voiture n'utilise pas le réseau CAN (en général avant 2008) : seul le moteur est lisible.</p>`);
   }
@@ -649,9 +692,10 @@ function rendreRapport(r){
   if (C[0x5B]) lignes.push(['Batterie hybride : durée de vie restante', nf(C[0x5B].valeur) + ' %']);
   if (r.santeBatterie != null) lignes.push(['Batterie de traction : état de santé', nf(r.santeBatterie, 1) + ' %']);
   if (C[0x85]) lignes.push(['Niveau d\'AdBlue', nf(C[0x85].valeur) + ' %']);
+  if (r.j1939) for (const x of Object.values(C)) lignes.push([x.nom, nf(x.valeur) + ' ' + x.unite]);
   if (lignes.length) parts.push(`<section class="carte"><h2>Compteurs</h2><ul class="liste">${lignes.map(([k, v]) => `<li><span>${esc(k)}</span><span class="v">${esc(v)}</span></li>`).join('')}</ul></section>`);
 
-  const effacable = r.codes.length || r.etat?.voyant || (r.calculateurs || []).some(k => k.codes.length);
+  const effacable = !r.j1939 && (r.codes.length || r.etat?.voyant || (r.calculateurs || []).some(k => k.codes.length));
   parts.push(`<div class="actions${appliIphone() ? '' : ' trois'}">
     <button class="bouton" type="button" data-action="partager"><svg><use href="#i-partage"/></svg>Partager</button>
     ${appliIphone() ? '' : '<button class="bouton" type="button" data-action="pdf"><svg><use href="#i-pdf"/></svg>PDF</button>'}
@@ -715,7 +759,7 @@ async function basculerRates(){
 const duree = min => min >= 60 ? `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, '0')}` : `${min} min`;
 
 function codeHtml(c, marque = ''){
-  const f = c.fiche, actif = c.statuts.some(s => s !== 'permanent'), g = GRAVITES[c.g];
+  const f = c.fiche, actif = actifCode(c), g = GRAVITES[c.g];
   return `<li class="code ${actif ? g.classe : 'g0'}"><button type="button" aria-expanded="false">
       <span class="liseret"></span>
       <span><span class="haut"><span class="num">${esc(c.code)}</span>${actif ? `<span class="etiq grav">${esc(g.nom)}</span>` : ''}${c.statuts.map(s => `<span class="etiq">${STATUTS[s].nom}</span>`).join('')}${marque ? `<span class="etiq neuf">${marque}</span>` : ''}</span>
@@ -761,6 +805,7 @@ function texteRapport(r){
   if (r.figee) L.push('', `Au moment de la panne (${r.figee.code}) : ` + r.figee.valeurs.map(x => `${x.nom.toLowerCase()} ${nf(x.valeur, x.d)} ${x.unite}`).join(', '));
   if (r.compteurs?.[0x31]) L.push(`Distance depuis l'effacement des codes : ${nf(r.compteurs[0x31].valeur)} km`);
   if (r.compteurs?.[0xA6]) L.push(`Kilométrage : ${nf(r.compteurs[0xA6].valeur)} km`);
+  if (r.j1939) for (const x of Object.values(r.compteurs || {})) L.push(`${x.nom} : ${nf(x.valeur)} ${x.unite}`);
   if (r.rates?.some(c => c.trajet || c.moyenne)) L.push('Ratés par cylindre (ce trajet / moyenne) : ' + r.rates.map(c => `n° ${c.n} ${c.trajet ?? '–'}/${c.moyenne ?? '–'}`).join(', '));
   L.push('', 'Lu avec Voyant.');
   return L.join('\n');
@@ -1161,7 +1206,7 @@ async function actionEnreg(a){
 // ---------- options ----------
 function afficherOptions(){
   const co = !!S.v, marque = S.infos?.marque || '';
-  const gamme = co ? optionsPour(marque) : null;
+  const gamme = co && !S.v.j1939 ? optionsPour(marque) : null;
   $('optSansConnexion').hidden = co;
   $('optMarque').hidden = !co || !!gamme;
   $('optSsAutres').hidden = !co || !!gamme;
@@ -1365,6 +1410,49 @@ async function chercherCode(){
 // ---------- essai complet ----------
 // Toutes les lectures enchaînées (moteur, calculateurs, valeurs constructeur, boîtier habitacle, compteur, options), sans rien modifier,
 // puis un rapport à partager avec le journal de l'essai.
+// ---------- recherche de tous les calculateurs ----------
+const cleTrouves = () => 'voyant:calculateurs:' + (S.infos?.vin || S.voitureId || '?');
+async function balayerCalculateurs(){
+  if (S.occupe || !S.v?.can) return;
+  const deja = (lireJson(cleTrouves()) || []).length;
+  const ok = await feuille({ titre: 'Chercher tous les calculateurs',
+    corps: `<p>Voyant pose une simple question de présence à chaque adresse de diagnostic de la voiture (près de 500), pour trouver les calculateurs que sa base ne connaît pas : utile pour les marques peu courantes.</p>
+      <ul class="points"><li>Lecture seule : la question ne change rien et n'ouvre aucune session.</li><li>Environ 1 à 2 minutes, contact mis. Garde l'écran allumé.</li>
+      <li>Les calculateurs trouvés sont gardés pour cette voiture et lus à chaque diagnostic.</li></ul>${deja ? `<p class="note">Déjà trouvés la dernière fois : ${deja}.</p>` : ''}`,
+    boutons: [{ texte: 'Annuler', valeur: false }, { texte: 'Chercher', valeur: true, classe: 'principal' }] });
+  if (!ok) return;
+  await arreterDirect();
+  const v = S.v, coupures0 = S.coupures || 0;
+  S.occupe = true; S.arretBalayage = false; afficherDiag();
+  const prog = $('progression'); prog.hidden = false;
+  prog.querySelector('h2').textContent = 'Recherche de tous les calculateurs…';
+  $('progEtapes').innerHTML = '<li class="encours" id="balayageEtat">Préparation…</li>';
+  anim.demarrer(); etat('Recherche…', 'travail');
+  try {
+    const marque = S.infos.marque;
+    definirTrouves([]); // « nouveau » = absent de la base de la marque
+    const avant = new Set((await cibles(marque)).map(c => c.tx + '|' + c.rx));
+    const liste = await balayer(v, marque, (f, texte, n) => { const li = $('balayageEtat'); if (li) li.textContent = `${Math.round(f * 100)} % · ${texte} · ${n} trouvé${n > 1 ? 's' : ''}`; },
+      { arret: () => S.arretBalayage || (S.coupures || 0) !== coupures0 || S.v !== v });
+    if ((S.coupures || 0) !== coupures0 || S.v !== v) throw new Error('La liaison Bluetooth a été coupée pendant la recherche. Relance-la.');
+    if (!liste) throw new Error('Recherche arrêtée.');
+    const gardes = liste.filter(c => c.tx !== '7E0');
+    stocker(cleTrouves(), gardes); definirTrouves(gardes); valise.oublier();
+    journal('# Recherche complète : ' + JSON.stringify(gardes));
+    const nouveaux = gardes.filter(c => !avant.has(c.tx + '|' + c.rx));
+    await feuille({ titre: `${gardes.length} calculateur${gardes.length > 1 ? 's' : ''} trouvé${gardes.length > 1 ? 's' : ''}`,
+      corps: gardes.length ? `<ul class="liste">${gardes.map(c => `<li><span>${esc(c.nom)}</span><span class="v mono">${esc(c.tx.length === 4 ? '29 bits ' + c.rx : c.tx + ' → ' + c.rx)}${nouveaux.includes(c) ? ' · nouveau' : ''}</span></li>`).join('')}</ul>
+        <p class="note">${nouveaux.length ? `${nouveaux.length} que Voyant ne connaissait pas pour cette marque. ` : ''}Ils seront lus à chaque diagnostic, et dans la Valise.</p>`
+        : '<p>Aucun autre calculateur n\'a répondu. Sur beaucoup de voitures, une passerelle ne laisse passer que les adresses prévues par le constructeur.</p>',
+      boutons: [{ texte: 'Fermer', valeur: true, classe: 'principal' }] });
+  } catch (e){
+    definirTrouves(lireJson(cleTrouves()));
+    journal('! ' + e.message); toast(e.message, true);
+  } finally {
+    anim.arreter(); S.occupe = false; prog.hidden = true; etatConnecte(); afficherDiag();
+  }
+}
+
 async function essai(){
   if (S.occupe || !S.v) return;
   const ok = await feuille({ titre: 'Essai complet de Voyant',
@@ -1447,9 +1535,11 @@ const valise = monterValise({
 // ---------- événements ----------
 $('btnConnecter').addEventListener('click', () => connecter(false));
 $('btnDemo').addEventListener('click', () => connecter(true));
+$('btnDemoCamion').addEventListener('click', () => connecter('camion'));
 $('btnLancer').addEventListener('click', () => lancer());
 $('btnOccasion').addEventListener('click', controleAchat);
 $('btnEssai').addEventListener('click', essai);
+$('btnBalayer').addEventListener('click', balayerCalculateurs);
 $('essaiArret').addEventListener('click', () => { if (S.essai){ S.essai.arret = true; $('essaiArret').disabled = true; toast('L\'essai s\'arrête après l\'étape en cours.'); } });
 $('essaiPartager').addEventListener('click', partagerEssai);
 $('essaiFermer').addEventListener('click', () => { S.essai = null; $('essai').hidden = true; afficherDiag(); });

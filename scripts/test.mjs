@@ -443,5 +443,55 @@ console.log('\nextrait du journal :\n' + log.filter(l => l.startsWith('#')).join
   let k = 0; n = 0;
   ok(JSON.stringify(await fausse(() => k++ ? '43 01 04 20' : 'TIMEOUT').codes('03')) === '["P0420"]' && n === 2, 'codes : 2e essai réussi après un délai dépassé');
   const sw = await readFile(new URL('../public/sw.js', import.meta.url), 'utf8');
-  ok(/setTimeout\(ok, 3500\)/.test(sw) && /voyant-v17/.test(sw), 'hors ligne : copie gardée servie si le réseau traîne');
+  ok(/setTimeout\(ok, 3500\)/.test(sw) && /voyant-v1[7-9]/.test(sw) && sw.includes("'js/j1939.js'"), 'hors ligne : copie gardée servie si le réseau traîne, module poids lourds en cache');
+}
+
+// v18 : tous les véhicules — poids lourds J1939, recherche de tous les calculateurs, numéros de série récents
+{
+  const { lireJ1939, decoderDm, ficheJ1939, nomAdresse } = await import(R + 'j1939.js');
+  const { TransportDemoCamion, TransportDemo: TD } = await import(R + 'demo.js');
+  const { balayer, reponsesPresence, definirTrouves, cibles } = await import(R + 'calculateurs.js');
+  // décodage J1939 : trame simple et transfert en plusieurs trames
+  const ms = lireJ1939('00A\r1C EB FF 00 01 44 FF 24 0D 02 05 E1\r1C EB FF 00 02 06 12 01 FF FF FF FF\r18 FE CA 0B 04 FF 15 03 05 01 FF FF\rNO DATA');
+  const mo = ms.find(m => m.sa === 0), ab = ms.find(m => m.sa === 0x0B);
+  const dm = decoderDm(mo.octets);
+  ok(ab.pgn === 0xFECA && dm.lampes.mil && dm.lampes.alerte && !dm.lampes.stop && JSON.stringify(dm.codes.map(c => [c.spn, c.fmi, c.n])) === '[[3364,2,5],[1761,18,1]]',
+    'J1939 : DM1 réassemblé, voyants et SPN/FMI décodés');
+  ok(decoderDm([0, 0xFF, 0, 0, 0, 0, 0xFF, 0xFF]).codes.length === 0, 'J1939 : « aucun défaut » reconnu');
+  ok(decoderDm([0, 0xFF, 0x00, 0x00, 0xE0, 0x01]).codes[0].spn === 0x70000, 'J1939 : SPN sur 19 bits');
+  const f = ficheJ1939(110, 0); ok(f.connu && /refroidissement/.test(f.titre) && f.gravite === 3 && /trop haute/.test(f.explication), 'J1939 : fiche en français (SPN 110 FMI 0)');
+  ok(!ficheJ1939(9999, 7).connu && nomAdresse(0x0B) === 'Freins (ABS / EBS)', 'J1939 : SPN inconnu et nom des calculateurs');
+  // camion de démo : connexion automatique, lecture seule
+  const tc = new TransportDemoCamion(); await tc.ouvrir();
+  const vc = new Voiture(new Elm(tc, () => {}));
+  await vc.connecter(() => {});
+  ok(vc.j1939 === 'A' && /J1939/.test(vc.nomProtocole), 'camion : norme J1939 trouvée toute seule (' + vc.nomProtocole + ')');
+  ok(await vc.vin() === 'YS2R4X20009123456' && lireVin('YS2R4X20009123456').marque === 'Scania', 'camion : VIN lu (Scania)');
+  const d1 = await vc.defautsJ1939(1), d2 = await vc.defautsJ1939(2);
+  ok(d1.length === 4 && d1.find(k => k.sa === 0).codes.length === 2 && d1.find(k => k.sa === 0x0B).codes[0].spn === 789, 'camion : défauts actifs de 4 calculateurs');
+  ok(d2.find(k => k.sa === 0).codes[0].spn === 157, 'camion : défaut passé (DM2)');
+  const cc = await vc.compteursJ1939();
+  ok(Math.abs(cc['Heures de fonctionnement du moteur'].valeur - 12345.6) < 0.01 && Math.round(cc['Distance totale'].valeur) === 612345
+    && cc['Température du moteur'].valeur === 84 && Math.abs(cc['Niveau d\'AdBlue'].valeur - 31.2) < 0.01, 'camion : heures, kilométrage, température, AdBlue');
+  ok(await vc.effacer() === false && await vc.codes('03') === null && (await vc.valeur(0x0C)) === null, 'camion : pas d\'effacement ni de question de voiture');
+  ok(!tc.ecritures.some(c => /^(04|14|2E|31|27)/.test(c)), 'camion : aucune écriture ni effacement envoyé');
+  // voiture : la Clio de démo ne passe pas pour un camion
+  const tv = new TD(); await tv.ouvrir(); const ecr = [], e0 = tv.ecrire.bind(tv); tv.ecrire = t => (ecr.push(t.trim().toUpperCase()), e0(t));
+  const vv = new Voiture(new Elm(tv, () => {})); await vv.connecter(() => {});
+  ok(!vv.j1939 && vv.protocole === '6', 'voiture : pas confondue avec un camion');
+  // recherche de tous les calculateurs
+  ok(JSON.stringify(reponsesPresence('7E8027E00\r7BD037F3E12\rNO DATA', false)) === '["7E8","7BD"]' && JSON.stringify(reponsesPresence('18DAF160027E00', true)) === '["60"]', 'recherche : réponses de présence reconnues');
+  let pas = 0;
+  const tr = await balayer(vv, 'Renault', () => { pas++; });
+  const radar = tr.find(c => c.tx === '7B5');
+  ok(radar && radar.rx === '7BD' && radar.nom === 'RADAR AV' && tr.some(c => c.tx === 'DA60' && c.rx === '60') && tr.some(c => c.tx === '745' && c.rx === '765' && c.nom === 'Boîtier habitacle') && tr.find(c => c.tx === '740').nom === 'ABS / ESP' && pas > 400,
+    'recherche : ' + tr.length + ' calculateurs trouvés, dont le radar hors base (nom lu) et un 29 bits');
+  ok(ecr.length > 900 && !ecr.some(c => /^(04|14|2E|31|27|10)/.test(c)), 'recherche : aucune écriture (' + ecr.length + ' questions)');
+  ok(JSON.stringify(await vv.codes('03')) === '["P0301","P0420"]', 'recherche : diagnostic normal ensuite (boîtier remis en état)');
+  definirTrouves(tr.filter(c => c.tx !== '7E0'));
+  ok((await cibles('Renault')).some(c => c.tx === '7B5' && c.nom === 'RADAR AV'), 'recherche : calculateur trouvé ajouté aux lectures');
+  definirTrouves([]);
+  // numéros de série récents
+  ok(lireVin('VYS1A2B3C4D567890').marque === 'Renault' && lireVin('VYS1A2B3C4D567890').pays === 'France' && lireVin('XP7YGCEK0PB123456').pays === 'Allemagne'
+    && lireVin('LFZ63AL50RD123456').marque === 'Leapmotor' && lireVin('HXMAA1234PB123456').pays === 'Chine', 'VIN : nouvelles marques et usines');
 }

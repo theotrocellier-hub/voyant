@@ -98,6 +98,18 @@ Réglages à activer ou désactiver, rangés dans les calculateurs (`js/options.
   - valeur d'origine gardée sur le téléphone, avec un bouton « Tout remettre comme à l'origine ».
 - Ajouter une marque : décrire ses calculateurs et options dans `options.js`, avec des recettes vérifiées. Ne jamais en deviner.
 
+## Tous les véhicules
+
+- **Camions, cars, bus, engins agricoles et de chantier** (`js/j1939.js`), norme SAE J1939, lecture seule. Voyant la cherche tout seul quand rien ne répond en OBD, et en premier sur un circuit 24 V. Il essaie d'abord le protocole A (250 kbit/s), puis le B réglé à 500 kbit/s (`AT PB 42 01`).
+  - Il demande à tous les calculateurs : DM1 (`00FECA`, défauts actifs et voyants, dont le STOP rouge), DM2 (`00FECB`, défauts passés), VIN (`00FEEC`), heures moteur, distance totale, température et AdBlue.
+  - En-têtes sur 4 octets (`AT H1`, `AT JHF0`) pour savoir quel calculateur répond. Les transferts en plusieurs trames sont réassemblés.
+  - Codes SPN + FMI traduits en français (environ 130 SPN courants, les 32 FMI). Nom des calculateurs d'après le tableau d'adresses J1939.
+  - Pas d'effacement, de Valise ni d'Options sur un poids lourd. « Démo d'un camion » dans « Quels véhicules ? ».
+- **Euro VI et normes récentes :** la recherche « OBD sur UDS » essaie aussi le CAN 29 bits (WWH-OBD).
+- **Chercher tous les calculateurs**, toutes marques : question de présence `3E 00` (ne change rien) à chaque adresse de diagnostic, de `700` à `7F7` en 11 bits, puis `18 DA xx F1` en 29 bits. Filtre large, en-têtes affichés pour savoir qui répond. Le nom vient de la base en français, sinon de ce que donne le calculateur (`22 F197`). Les calculateurs trouvés sont gardés par voiture (`voyant:calculateurs:<VIN>`), puis lus à chaque diagnostic et dans la Valise. Environ 1 à 2 minutes.
+- **Autres calculateurs aussi sur les voitures en CAN 29 bits** (avant : seulement en 11 bits).
+- **Numéros de série :** environ 135 codes constructeurs ajoutés (nouvelles marques chinoises et électriques, usines récentes : Renault Ampere `VYS`, Tesla Berlin `XP7`, Leapmotor, Xiaomi, Li Auto, NIO, Lucid, Ineos…). Pays corrigés : plage `H` = Chine, `VX` à `V2` = France.
+
 ## Fiabilité
 
 - **Une lecture ratée n'est jamais « aucun défaut ».** Pour chaque liste de défauts, Voyant fait la différence entre une vraie réponse vide (`NO DATA`, `43 00`) et une absence de réponse (délai dépassé, `CAN ERROR`, liaison coupée…). Dans le second cas, il relit une fois, puis note la liste comme « non lue ». Le verdict devient alors « Lecture incomplète », jamais « Tout va bien ». L'état « Prêt pour le CT » et la comparaison avec le diagnostic précédent ne s'appuient pas sur un résultat incomplet.
@@ -116,6 +128,7 @@ Réglages à activer ou désactiver, rangés dans les calculateurs (`js/options.
 - `public/js/essai.js` : essai complet (toutes les lectures enchaînées) et son rapport.
 - `public/js/occasion.js` : analyse du contrôle avant achat.
 - `public/js/direct.js` : enregistrement des valeurs en direct, fichier CSV, courbes en SVG.
+- `public/js/j1939.js` : poids lourds (SAE J1939) : décodage des défauts, noms en français, compteurs.
 - `public/js/app.js` : interface.
 - `public/sw.js` : réseau d'abord, cache en secours.
 
