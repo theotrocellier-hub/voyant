@@ -540,7 +540,7 @@ select { font: inherit; color: var(--texte); background: var(--surface-2); borde
 .recherche { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
 .recherche input { font: inherit; font-size: 1.05rem; min-width: 0; color: var(--texte); background: var(--surface-2); border: 1px solid var(--trait); border-radius: 12px; padding: 11px 14px; min-height: 50px;
   letter-spacing: .02em; transition: border-color .15s ease, box-shadow .15s ease; -webkit-appearance: none; appearance: none; }
-.recherche input::placeholder { color: var(--doux); opacity: .8; letter-spacing: 0; }
+.recherche input::placeholder { color: var(--doux); opacity: 1; letter-spacing: 0; }
 .recherche input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
 .recherche .bouton { min-width: 54px; min-height: 50px; padding: 0 14px; }
 .recherche .bouton svg { width: 22px; height: 22px; }
