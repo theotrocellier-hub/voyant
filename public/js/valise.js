@@ -490,6 +490,19 @@ export class Compteur {
   }
 }
 
+// modèle choisi pour les valeurs constructeur (celui de l'onglet Valise, sinon deviné d'après le VIN)
+export async function modeleValise(infos, voitureId){
+  const marque = infos?.marque || '';
+  const idx = await indexModeles().catch(() => null), mb = idx && await marqueBase(marque);
+  let r = {}; try { r = (JSON.parse(localStorage.getItem('voyant:valise')) || {})[voitureId] || {}; } catch {}
+  const modeles = mb ? idx[mb].m.filter(m => m[1]) : [];
+  const devine = modeleDuVin(infos?.vin, marque);
+  const choix = r.modele !== undefined ? r.modele : modeles.some(m => m[0] === devine) ? devine : '';
+  const annee = r.annee || anneeDuVin(infos?.vin) || null;
+  const fichier = choix ? modeles.find(m => m[0] === choix)?.[1] : mb ? idx[mb].f : null;
+  return { marque: mb, modeles, choix, annee, devine: !r.modele && choix && choix === devine, fichier };
+}
+
 // ---------- interface de l'onglet ----------
 export function monterValise({ etat, occuper, feuille, toast, fiche, journal }){
   const zone = document.getElementById('valiseContenu');
@@ -498,16 +511,9 @@ export function monterValise({ etat, occuper, feuille, toast, fiche, journal }){
   const reglages = () => { try { return JSON.parse(localStorage.getItem(cleModele())) || {}; } catch { return {}; } };
 
   async function preparer(){
-    const S = etat(), marque = S.infos?.marque || '';
-    const idx = await indexModeles().catch(() => null), mb = idx && await marqueBase(marque);
-    const r = reglages()[S.voitureId] || {};
-    const modeles = mb ? idx[mb].m.filter(m => m[1]) : [];
-    const devine = modeleDuVin(S.infos?.vin, marque);
-    const choix = r.modele !== undefined ? r.modele : modeles.some(m => m[0] === devine) ? devine : '';
-    const annee = r.annee || anneeDuVin(S.infos?.vin) || null;
-    const fich = choix ? modeles.find(m => m[0] === choix)?.[1] : mb ? idx[mb].f : null;
-    ui.modele = { marque: mb, modeles, choix, annee, devine: !r.modele && choix && choix === devine, fichier: fich };
-    ui.liste = await calculateursValise(marque, fich, annee);
+    const S = etat();
+    ui.modele = await modeleValise(S.infos, S.voitureId);
+    ui.liste = await calculateursValise(S.infos?.marque || '', ui.modele.fichier, ui.modele.annee);
   }
 
   const nbMesures = c => c.mesures.reduce((a, m) => a + m.s.length, 0);

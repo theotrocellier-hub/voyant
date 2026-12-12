@@ -128,7 +128,7 @@ const ETATS_ECH = { ok: ['À venir', 'c0'], bientot: ['Bientôt', 'c1'], depasse
 const ETATS = { ok: ['À jour', 'c0'], bientot: ['Bientôt', 'c1'], depasse: ['À faire', 'c3'], inconnu: ['Pas encore noté', ''], 'pas-suivi': ['Pas suivi', ''] };
 
 // ---------- interface de l'onglet ----------
-export function monterGarage({ feuille, toast, historique, iphone, imprimer, apresChangement }){
+export function monterGarage({ feuille, toast, historique, iphone, imprimer, apresChangement, journal }){
   const zone = document.getElementById('garageContenu');
   let choisi = null;
 
@@ -192,6 +192,13 @@ export function monterGarage({ feuille, toast, historique, iphone, imprimer, apr
       <div class="boutons"><button class="bouton" type="button" data-g="exporter">Exporter</button>
       <button class="bouton" type="button" data-g="importer">Importer</button></div>
       <input id="gFichier" type="file" accept="application/json,.json" hidden></section>`);
+    if (journal){
+      const n = journal.lignes(), d = (journal.debut().match(/ouvert le (.*?) \(/) || [])[1];
+      parts.push(`<section class="bloc"><h2 class="titre-bloc">Dépannage</h2>
+        <p class="note">Le journal technique garde tout ce que Voyant a échangé avec la voiture, même après une coupure ou la fermeture de l'appli${n ? ` (${n.toLocaleString('fr-FR')} lignes${d ? ', depuis le ' + esc(d) : ''})` : ''}. Si quelque chose ne marche pas, envoie-le-moi.</p>
+        <div class="boutons"><button class="bouton" type="button" data-g="journal"${n ? '' : ' disabled'}><svg><use href="#i-partage"/></svg>Partager le journal</button>
+        <button class="bouton discret" type="button" data-g="journal-vider"${n ? '' : ' disabled'}>Vider</button></div></section>`);
+    }
     zone.innerHTML = parts.join('');
   }
 
@@ -206,6 +213,8 @@ export function monterGarage({ feuille, toast, historique, iphone, imprimer, apr
     if (a === 'choisir'){ choisi = b.dataset.id; afficher(); }
     if (a === 'exporter') return exporter();
     if (a === 'importer') return document.getElementById('gFichier').click();
+    if (a === 'journal') return journal.partager();
+    if (a === 'journal-vider'){ if (await journal.vider()) afficher(); return; }
     if (a === 'theme') appliquerTheme(b.dataset.t), afficher();
     if (a === 'ajouter'){
       const ok = await feuille({ titre: 'Ajouter une voiture', corps: champ('gNom', 'Nom', 'text', '', ' placeholder="Ex. Clio de Théo"') + champPlaque('') + champ('gKm', 'Kilométrage (facultatif)', 'number', '', ' inputmode="numeric" min="0"'),

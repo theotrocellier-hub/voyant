@@ -286,3 +286,62 @@ console.log('\nextrait du journal :\n' + log.filter(l => l.startsWith('#')).join
   tc.contactCoupe = false;
   ok(await vc.reveiller() && !vc.endormie && vc.pids.size > 5, 'contact mis : la voiture répond toute seule');
 }
+
+// essai complet (lecture seule), Stop & Start des marques à moteur Renault, traductions, version
+{
+  const { essaiComplet, texteEssai, ETAPES } = await import(R + 'essai.js');
+  const te = new TransportDemo(); await te.ouvrir();
+  const envoyes = [], ee = new Elm(te, () => {}); const av = ee.envoyer.bind(ee); ee.envoyer = (q, d) => { envoyes.push(q); return av(q, d); };
+  const ve = new Voiture(ee); await ve.connecter(() => {});
+  const infos = { vin: await ve.vin(), marque: 'Renault', boitier: 'Démo', version: 'ELM327 v2.3', protocole: ve.nomProtocole };
+  const avantUch = JSON.stringify(te.uch), avantClu = JSON.stringify(te.clu), suivis = [];
+  const res = await essaiComplet({ v: ve, infos, voitureId: 'x', demo: true, journal: () => {} }, (i, r) => suivis.push(i + r.etat));
+  const etats = Object.fromEntries(res.etapes.map(x => [x.id, x.etat]));
+  ok(res.etapes.length === ETAPES.length && res.etapes.every(x => x.etat === 'ok'), 'essai complet sur la Clio de démo : ' + res.etapes.map(x => x.id + '=' + x.etat + (x.erreur ? ' (' + x.erreur + ')' : '')).join(' '));
+  ok(!envoyes.some(q => /^(14|04|2E|3B|31)/.test(q) || /^30[0-9A-F]{2}(00|20)/.test(q)), 'essai : aucun effacement, réglage ni test envoyé');
+  ok(JSON.stringify(te.uch) === avantUch && JSON.stringify(te.clu) === avantClu && JSON.stringify(await ve.codes('03')) === '["P0301","P0420"]', 'essai : voiture inchangée, défauts toujours là');
+  const ess = res.etapes.find(x => x.id === 'essentiel');
+  ok(ess.lignes.some(([n, val]) => /Température embrayage 1/.test(n) && val.startsWith('90')), 'essai : boîte EDC lue (' + ess.lignes.length + ' valeurs)');
+  const txt = texteEssai(res, 'voyant-test');
+  ok(txt.includes('8 étape(s) réussie(s) sur 8') && txt.includes('✓ Boîtier habitacle (Renault)') && suivis.length >= 16, 'rapport d\'essai texte');
+  // un calculateur qui ne répond pas fait échouer son étape, pas les suivantes
+  const tm = new TransportDemo(); await tm.ouvrir(); tm.habitacle = () => 'NO DATA';
+  const vm = new Voiture(new Elm(tm, () => {})); await vm.connecter(() => {});
+  const rm = await essaiComplet({ v: vm, infos, voitureId: 'x', demo: true, journal: () => {} });
+  const em = Object.fromEntries(rm.etapes.map(x => [x.id, x]));
+  ok(em.habitacle.etat === 'echec' && /ne répond pas/.test(em.habitacle.erreur) && em.compteur.etat === 'ok', 'essai : boîtier habitacle muet → étape en échec, la suite continue');
+  ok(etats.options === 'ok', 'essai : options lues');
+
+  // Nissan à moteur Renault (Bosch, version de la liste) : Stop & Start dans le calculateur moteur
+  const tn = new TransportDemo(); await tn.ouvrir(); tn.ssMoteur = 0x00;
+  const vieux = tn.moteurUds.bind(tn);
+  const asc = s => Array.from(s, c => c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')).join('');
+  tn.moteurUds = function (c){
+    const s = this.sessionUds('moteur', c); if (s) return s;
+    if (c === '22F1A0') return '62F1A001';
+    if (c === '22F18A') return '62F18A' + asc('Robert Bosch GmbH');
+    if (c === '22F194') return '62F194' + asc('170B0042');
+    if (c === '2229F5') return '6229F5' + this.ssMoteur.toString(16).padStart(2, '0').toUpperCase();
+    const w = c.match(/^2E29F5([0-9A-F]{2})$/); if (w){ this.ssMoteur = parseInt(w[1], 16); return '6E29F5'; }
+    return vieux(c);
+  };
+  const vn = new Voiture(new Elm(tn, () => {})); await vn.connecter(() => {});
+  const jn = [], cn = new Codage(vn, optionsPour('Nissan'), 'SJNFAAJ11U1234567', { demo: true, journal: l => jn.push(l) });
+  const on = await cn.lireTout(() => {});
+  ok(on.length === 1 && on[0].id === 'ss-moteur' && jn.some(l => /Calculateur moteur, diag 1, fournisseur Robert Bosch GmbH, logiciel 170B/.test(l)), 'Nissan : Stop & Start du moteur Renault trouvé (' + on.map(o => o.id) + ')');
+  await cn.changer(on[0], 0); ok(tn.ssMoteur === 0x01, 'Nissan : Stop & Start désactivé (29F5 = 01)');
+  // même Nissan, moteur d'une autre version : rien n'est lu ni écrit dans le moteur
+  tn.moteurUds = function (c){ const s = this.sessionUds('moteur', c); if (s) return s; if (c === '22F1A0') return '62F1A001'; if (c === '22F18A') return '62F18A' + asc('Robert Bosch GmbH'); if (c === '22F194') return '62F194' + asc('9999'); return '7F' + c.slice(0, 2) + '31'; };
+  const cn2 = new Codage(vn, optionsPour('Nissan'), 'x', { demo: true });
+  ok((await cn2.lireTout(() => {})).length === 0, 'Nissan à moteur inconnu : option absente, rien envoyé');
+  const { ssAutresPour } = await import(R + 'options.js');
+  ok(ssAutresPour('Peugeot').trouve && /Diagbox/.test(ssAutresPour('Peugeot').lignes[0][2]) && !ssAutresPour('Marque X').trouve, 'guide Stop & Start : méthode de la marque en premier');
+
+  // traductions : Peugeot, Citroën et autres marques
+  const p = JSON.parse(await readFile(new URL('../public/data/obdb/Peugeot.json', import.meta.url)));
+  const np = p.c.flatMap(c => c.s.map(s => s.n));
+  ok(np.includes('État du Stop & Start') || np.includes('Tension batterie de servitude') || np.includes('Rapport engagé'), 'Peugeot : noms en français (' + np.slice(0, 3).join(', ') + '…)');
+  // version de l'appli = cache du service worker
+  const app = await readFile(new URL('../public/js/app.js', import.meta.url), 'utf8'), sw = await readFile(new URL('../public/sw.js', import.meta.url), 'utf8');
+  ok(app.match(/const VERSION = '([^']+)'/)[1] === sw.match(/const CACHE = '([^']+)'/)[1] && sw.includes("'js/essai.js'"), 'version de l\'appli = cache, essai.js en cache');
+}

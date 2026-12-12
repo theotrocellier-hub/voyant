@@ -9,6 +9,7 @@ Norme OBD commune à toutes les voitures (essence depuis 2001, diesel depuis 200
   - Si le VIN est illisible parce que deux calculateurs répondent en même temps, il est redemandé au seul moteur (7E0).
 - Voyant moteur, nombre de codes et tests antipollution (01 01), fusionnés quand plusieurs calculateurs répondent (moteur, boîte automatique, hybride) : un test n'est « fait » que si tous l'ont fait. Filtre à particules essence reconnu.
 - Défauts mémorisés (03), en attente (07), permanents (0A), conditions au moment de la panne (02).
+- **Essai complet de Voyant** (`js/essai.js`) : toutes les lectures à la suite sur la vraie voiture, en lecture seule (aucun effacement, aucun test d'actionneur, aucun réglage changé) : boîtier et voiture, défauts du moteur, valeurs standard, autres calculateurs, « L'essentiel » des valeurs constructeur (40 demandes au plus), boîtier habitacle et tableau de bord Renault (identification et états seulement), options. Une étape qui échoue n'arrête pas les suivantes. Le rapport (chaque lecture, durée, erreur) et le journal de l'essai se partagent en fichier.
 - **Ratés d'allumage par cylindre** (service 06, CAN) : MID A2 à AD, TID 0B (moyenne des 10 derniers trajets) et 0C (trajet en cours). Format vérifié dans python-OBD.
 - **Voitures récentes « OBD sur UDS »** (SAE J1979-2), qui ne répondent plus à 01 00. Lecture seule :
   - valeurs par `22 F4xx` (même numéro que le PID) ;
@@ -44,6 +45,7 @@ Module `js/garage.js`. Tout est gardé dans `localStorage`, sous la clé `voyant
   - Les intervalles habituels sont réglables pour chaque voiture.
   - Rappels « Bientôt » ou « À faire » (moins de 1 500 km ou 30 jours), aussi affichés sur la carte de la voiture dans l'onglet Diagnostic.
 - **Historique par voiture**, exportable en PDF par la fenêtre d'impression.
+- **Dépannage** : le journal technique est gardé sur le téléphone (`voyant:journal`, 4 000 lignes au plus, une ligne « ==== Voyant ouvert le… » à chaque ouverture), même après une coupure Bluetooth ou la fermeture de l'appli. Bouton « Partager le journal » (fichier texte par la feuille de partage, sinon texte, presse-papiers ou téléchargement), aussi dans la fiche du boîtier (touche le bandeau en haut).
 - **Plaque d'immatriculation** saisie à la main, mise en forme SIV (AB-123-CD) ou FNI (123 ABC 75). Elle s'affiche comme une plaque française dans le Garage, sur la carte de la voiture connectée et dans le PDF.
 - **Échéances** par voiture (assurance, garantie, vignette d'autoroute…) : rappel 30 jours avant dans l'onglet Diagnostic, bouton « Renouveler ».
 - **Sauvegarde** : exporte toutes les clés `voyant:` dans un fichier JSON (feuille de partage de l'iPhone, sinon téléchargement). L'import vérifie le fichier, demande confirmation, remplace les données de Voyant puis recharge la page.
@@ -77,6 +79,8 @@ Réglages à activer ou désactiver, rangés dans les calculateurs (`js/options.
   - compteur (743 → 763) : heure, éco-conduite, page température, bip du limiteur ;
   - Stop & Start dans le calculateur moteur (7E0, 29F5) pour Kadjar, Mégane 4, Scénic 4 et Talisman (surtout les diesels).
   - Stop & Start dans le boîtier de servitude (74D → 76D) quand le moteur ne l'a pas (Kadjar essence…) : USM des Kadjar, Mégane 4, Scénic 4, Talisman, Espace 5, Koleos 2 (`0153`, bit 0x80), UPC des Mégane 3, Scénic 3, Laguna 3, Kangoo 2, Master 3 (`0752`, bit 0x01), EMM des Clio 4, Captur, Twingo 3 (`216B` / `3B6B`, bit 0x40). Seulement si la version du boîtier (diag / fournisseur / logiciel, par `2180` ou `F1A0` / `F18A` / `F194`) est dans la liste tirée de la base Renault par OBD iCar Pro (analyse du 11 décembre 2026).
+- **Nissan, Infiniti, Mercedes, Smart, Lada à pièces Renault** : seulement le Stop & Start, dans le calculateur moteur (29F5) si sa version (diag / fournisseur / logiciel) est dans la liste des 146 moteurs Renault de la base, ou dans le boîtier de servitude (USM du Qashqai J11…). Sinon rien n'est envoyé.
+- **Stop & Start des autres marques** : guide des méthodes rapportées par les propriétaires (OBDeleven / VCDS, Diagbox, FORScan, BimmerCode, AlfaOBD…), celle de la marque en premier. Voyant n'envoie rien pour ces marques.
 - Sécurité :
   - identification du calculateur avant tout envoi (fournisseur et version), sinon rien n'est envoyé ; un calculateur non reconnu n'est plus interrogé pour les options suivantes ;
   - batterie d'au moins 11,8 V, moteur coupé ;
@@ -89,6 +93,7 @@ Réglages à activer ou désactiver, rangés dans les calculateurs (`js/options.
 - `public/js/demo.js` : Clio 4 simulée (moteur, boîtier T4, compteur) pour le mode démo et les tests.
 - `public/js/valise.js` : onglet Valise (calculateurs, valeurs OBDb, tests d'actionneurs, états T4, tableau de bord).
 - `public/js/kline.js` : calculateurs en ligne K (initialisation rapide ou à 5 bauds, lecture seule).
+- `public/js/essai.js` : essai complet (toutes les lectures enchaînées) et son rapport.
 - `public/js/app.js` : interface.
 - `public/sw.js` : réseau d'abord, cache en secours.
 
@@ -106,7 +111,7 @@ GitHub Pages : https://theotrocellier-hub.github.io/voyant/
 - L'ancienne adresse voyant-diagnostic.netlify.app renvoie vers la nouvelle.
 
 ## Données constructeur (mise à jour)
-`scripts/donnees/` : `telecharger-obdb.sh` télécharge tous les dépôts OBDb, `construire-obdb.py` et `construire-carrosserie.py` (repris d'OBD iCar Pro) préparent `public/data/obdb/` et `public/data/calculateurs.json`. Les noms de mesures sont traduits en français : liste intégrée, puis `traductions.json` (1 078 noms Renault, « # » = un nombre). Le mode d'emploi est en tête de `construire-obdb.py`. Dernière mise à jour : 9 décembre 2026 (643 modèles avec données, 85 marques).
+`scripts/donnees/` : `telecharger-obdb.sh` télécharge tous les dépôts OBDb, `construire-obdb.py` et `construire-carrosserie.py` (repris d'OBD iCar Pro) préparent `public/data/obdb/` et `public/data/calculateurs.json`. Les noms de mesures sont traduits en français : liste intégrée, puis `traductions.json` (1 898 gabarits : noms Renault, puis les plus vus des autres marques et de Peugeot, Citroën, DS, Opel, Dacia ; « # » = un nombre recopié dans l'ordre). Le 12 décembre 2026, 57 % des noms hors Renault sont en français (19 % avant), 80 % pour Peugeot, Citroën, DS, Opel et Dacia (60 % avant). `calculateurs.json` n'a pas été refait ce jour-là : la liste des calculateurs ne dépend pas des noms. Le mode d'emploi est en tête de `construire-obdb.py`. Dernière mise à jour : 9 décembre 2026 (643 modèles avec données, 85 marques).
 
 ## Licences des données
 - `data/calculateurs.json` et `data/obdb/` : OBDb (github.com/OBDb), licence CC BY-SA 4.0. Noms traduits en français par Voyant.

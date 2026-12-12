@@ -6,7 +6,8 @@ import { TransportBle, Elm, Voiture, ErreurVoiture, pause } from './obd.js';
 import { TransportDemo } from './demo.js';
 import { fiche, GRAVITES } from './codes.js';
 import { lireVin, MARQUES } from './marques.js';
-import { Codage, optionsPour, MARQUES_OPTIONS } from './options.js';
+import { Codage, optionsPour, MARQUES_OPTIONS, ssAutresPour } from './options.js';
+import { essaiComplet, texteEssai } from './essai.js';
 import { lireCalculateurs, effacerCalculateurs, profil, lireMoteurUds } from './calculateurs.js';
 import { Scanner3D, zonePour } from './anim3d.js';
 import { monterValise } from './valise.js';
@@ -19,10 +20,12 @@ const fmtV = v => v == null ? '–' : nf(v, 1) + ' V';
 const dateCourte = t => new Date(t).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const dateLongue = t => new Date(t).toLocaleString('fr-FR', { dateStyle: 'long', timeStyle: 'short' });
 const appliIphone = () => window.__obdApp === 'ios';
+const VERSION = 'voyant-v15'; // même nom que le cache de sw.js (vérifié par les tests)
 const k24 = v => v > 18 ? 2 : 1; // camions, cars et gros utilitaires : circuit 24 V
 
+const CLE_JOURNAL = 'voyant:journal', MAX_JOURNAL = 4000; // avant S : chargerJournal() s'en sert
 const S = { t: null, elm: null, v: null, demo: false, infos: null, rapport: null, codage: null, options: null,
-  occupe: false, direct: false, boucle: null, reconnexion: false, journal: [] };
+  occupe: false, direct: false, boucle: null, reconnexion: false, journal: chargerJournal() };
 
 const anim = new Scanner3D(document.getElementById('scan3d')), animOpt = new Scanner3D(document.getElementById('scan3dOpt'));
 // voiture 3D en vitrine (accueil et voiture connectée) : tourne seulement quand elle est à l'écran
@@ -40,10 +43,22 @@ const STATUTS = {
   permanent: { nom: 'Permanent', aide: 'Reste même après un effacement, jusqu\'à ce que la voiture vérifie elle-même la réparation en roulant.' },
 };
 
+// Journal technique : gardé sur le téléphone (coupure Bluetooth, rechargement, appli fermée), 4 000 lignes au plus.
+// Chaque ouverture de Voyant ajoute une ligne « ==== » datée : on retrouve le début d'une séance même le lendemain.
+function chargerJournal(){ try { const l = JSON.parse(localStorage.getItem(CLE_JOURNAL)); return Array.isArray(l) ? l.slice(-MAX_JOURNAL) : []; } catch { return []; } }
+let minuterieJ = null;
+function sauverJ(){
+  clearTimeout(minuterieJ); minuterieJ = null;
+  try { localStorage.setItem(CLE_JOURNAL, JSON.stringify(S.journal)); }
+  catch { S.journal.splice(0, Math.ceil(S.journal.length / 2)); try { localStorage.setItem(CLE_JOURNAL, JSON.stringify(S.journal)); } catch {} } // stockage plein
+}
+const planifierJ = () => { if (!minuterieJ) minuterieJ = setTimeout(sauverJ, 1500); };
+addEventListener('pagehide', sauverJ);
+document.addEventListener('visibilitychange', () => { if (document.hidden) sauverJ(); });
 // lignes répétées regroupées : une boucle qui s'emballe (« > ATRV », « < ERROR » mille fois) ne doit pas effacer le début du journal
 const RJ = { a: null, b: null, n: 0, attente: false };
-function ecrireJ(l){ S.journal.push(new Date().toLocaleTimeString('fr-FR') + ' ' + l); if (S.journal.length > 3000) S.journal.splice(0, 500); }
-function marquerJ(){ RJ.n++; const i = S.journal.length - 1; S.journal[i] = S.journal[i].replace(/ \(×\d+\)$/, '') + ` (×${RJ.n + 1})`; }
+function ecrireJ(l){ S.journal.push(new Date().toLocaleTimeString('fr-FR') + ' ' + l); if (S.journal.length > MAX_JOURNAL) S.journal.splice(0, 500); planifierJ(); }
+function marquerJ(){ RJ.n++; const i = S.journal.length - 1; S.journal[i] = S.journal[i].replace(/ \(×\d+\)$/, '') + ` (×${RJ.n + 1})`; planifierJ(); }
 function journal(l){
   if (RJ.attente){ // la ligne précédente répétait l'avant-dernière : la paire se répète-t-elle ?
     RJ.attente = false;
@@ -287,15 +302,49 @@ async function proposerBoitier(){
   b.onclick = () => connecter(false, d);
 }
 
+// ---------- partage d'un fichier texte (journal, essai) ----------
+// fichier par la feuille de partage (Messages, Mail, WhatsApp, Fichiers…), sinon texte, sinon presse-papiers, sinon téléchargement
+async function partagerFichier(texte, nom, titre){
+  let f = null; try { f = new File([texte], nom, { type: 'text/plain' }); } catch {}
+  try { if (f && navigator.canShare?.({ files: [f] })){ await navigator.share({ files: [f], title: titre }); return 'partage'; } }
+  catch (e){ if (e.name === 'AbortError') return 'annule'; journal('! Partage du fichier : ' + e.message); }
+  try { if (navigator.share){ await navigator.share({ title: titre, text: texte }); return 'partage'; } }
+  catch (e){ if (e.name === 'AbortError') return 'annule'; journal('! Partage du texte : ' + e.message); }
+  try { await navigator.clipboard.writeText(texte); toast(titre + ' copié : colle-le dans un message.'); return 'copie'; } catch {}
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([texte], { type: 'text/plain' })); a.download = nom; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  return 'fichier';
+}
+const nomFichier = base => `voyant-${base}-${new Date().toISOString().slice(0, 16).replace(/[T:]/g, '-')}.txt`;
+function enteteJournal(){
+  const i = S.infos;
+  return [`Journal technique de Voyant (${VERSION})`, `Envoyé le ${dateLongue(Date.now())}`, `Navigateur : ${navigator.userAgent}`,
+    S.v ? `Connecté : ${i?.marque || 'marque ?'} · ${i?.vin || 'sans VIN'} · ${[i?.boitier, i?.version, i?.protocole].filter(Boolean).join(' · ')}` : 'Pas connecté', ''];
+}
+async function partagerJournal(){
+  sauverJ();
+  if (!S.journal.length){ toast('Le journal est vide : connecte le boîtier, puis réessaie.'); return; }
+  await partagerFichier([...enteteJournal(), ...S.journal].join('\n'), nomFichier('journal'), 'Journal Voyant');
+}
+async function viderJournal(){
+  const ok = await feuille({ titre: 'Vider le journal ?', corps: `<p>Les ${nf(S.journal.length)} lignes du journal technique seront effacées de ce téléphone. Partage-le d'abord si tu veux me l'envoyer.</p>`,
+    boutons: [{ texte: 'Annuler', valeur: false }, { texte: 'Vider', valeur: true, classe: 'danger' }] });
+  if (!ok) return false;
+  S.journal.length = 0; RJ.a = RJ.b = null; RJ.n = 0; RJ.attente = false; sauverJ();
+  toast('Journal vidé.');
+  return true;
+}
+
 async function infosBoitier(){
   if (!S.v){ vue('diag'); return; }
   const r = await feuille({
     titre: S.infos.marque || 'Voiture connectée',
     corps: `<div class="voiture">${voitureHtml(S.infos, [['Boîtier', esc(S.infos.boitier + (S.infos.version ? ' · ' + S.infos.version : ''))]])}</div>
       <details><summary>Journal technique</summary><pre class="journal">${esc(S.journal.slice(-300).join('\n'))}</pre></details>`,
-    boutons: [{ texte: 'Copier le journal', valeur: 'copier' }, { texte: 'Déconnecter', valeur: 'deco', classe: 'danger' }],
+    boutons: [{ texte: 'Partager le journal', valeur: 'partager' }, { texte: 'Déconnecter', valeur: 'deco', classe: 'danger' }],
   });
-  if (r === 'copier') navigator.clipboard.writeText(S.journal.join('\n')).then(() => toast('Journal copié.'), () => toast('Copie impossible.', true));
+  if (r === 'partager') partagerJournal();
   if (r === 'deco') deconnecter();
 }
 
@@ -869,6 +918,8 @@ function afficherOptions(){
   const gamme = co ? optionsPour(marque) : null;
   $('optSansConnexion').hidden = co;
   $('optMarque').hidden = !co || !!gamme;
+  $('optSsAutres').hidden = !co || !!gamme;
+  if (co && !gamme) $('optSsAutres').innerHTML = ssAutresHtml(marque);
   $('optLire').hidden = !co || !gamme || !!S.options || S.occupe && !$('optProgression').hidden;
   $('optListe').hidden = !co || !S.options;
   if (co && !gamme) $('optMarque').innerHTML = carteMarque(marque);
@@ -884,6 +935,16 @@ function carteMarque(marque){
     <p class="note">Le diagnostic, lui, marche sur toutes les marques.</p>
     <label class="bloc"><span class="note">${marque ? 'Ce n\'est pas la bonne marque ?' : 'Le numéro de série n\'a pas pu être lu. Choisis la marque :'}</span>
       <select id="choixMarque"><option value="">Choisir…</option>${MARQUES.map(m => `<option${m === marque ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select></label>`;
+}
+
+// Stop & Start des marques sans recette vérifiée : méthodes rapportées par les propriétaires, celle de la marque en premier
+function ssAutresHtml(marque){
+  const { lignes, trouve } = ssAutresPour(marque), [, nom, txt] = lignes[0];
+  const reste = (trouve ? lignes.slice(1) : lignes).map(([, n, t]) => `<li><b>${esc(n)}</b> : ${esc(t)}</li>`).join('');
+  return `<div class="carte compat"><h2>Stop &amp; Start${trouve ? ' : ' + esc(nom) : ' sur les autres marques'}</h2>
+    ${trouve ? `<p>${esc(txt)}</p>` : ''}
+    <p class="note">Méthodes rapportées par les propriétaires, avec d'autres outils. Voyant ne les fait pas lui-même : il n'a pas les définitions vérifiées de ces calculateurs, et un mauvais réglage peut faire des dégâts.</p>
+    <details><summary>${trouve ? 'Les autres marques' : 'Voir les méthodes par marque'}</summary><ul>${reste}</ul></details></div>`;
 }
 
 async function lireOptions(){
@@ -990,6 +1051,68 @@ async function toutRemettre(){
   else toast(`${diff.length - n} réglage(s) non remis : ${erreur}`, true);
 }
 
+// ---------- essai complet ----------
+// Toutes les lectures enchaînées (moteur, calculateurs, valeurs constructeur, boîtier habitacle, compteur, options), sans rien modifier,
+// puis un rapport à partager avec le journal de l'essai.
+async function essai(){
+  if (S.occupe || !S.v) return;
+  const ok = await feuille({ titre: 'Essai complet de Voyant',
+    corps: `<p>Voyant fait toutes ses lectures à la suite, pour vérifier ce qui marche sur ta voiture. Compte 2 à 4 minutes.</p>
+      <ul class="conditions"><li>Contact mis, moteur coupé</li><li>Téléphone près de la prise OBD</li></ul>
+      <p class="note">Lecture seule : aucun défaut effacé, aucune lumière testée, aucun réglage changé. À la fin, un rapport à m'envoyer.</p>`,
+    boutons: [{ texte: 'Annuler', valeur: false }, { texte: 'Lancer l\'essai', valeur: true, classe: 'principal' }] });
+  if (!ok || S.occupe || !S.v) return;
+  await arreterDirect();
+  const v = S.v, marque = `# Essai complet : début ${Date.now()}`;
+  S.occupe = true; S.essai = { arret: false, res: null, marque };
+  afficherDiag();
+  const carte = $('essai'), ul = $('essaiEtapes');
+  carte.hidden = false; ul.hidden = false; $('essaiFin').hidden = true; $('essaiResultats').innerHTML = ''; $('essaiArret').hidden = false; $('essaiArret').disabled = false;
+  $('essaiTitre').textContent = 'Essai complet en cours…';
+  carte.scrollIntoView({ block: 'start' });
+  etat('Essai complet…', 'travail');
+  journal(marque);
+  let res = null;
+  try {
+    res = await essaiComplet({ v, infos: S.infos, voitureId: S.voitureId, demo: S.demo, journal },
+      (i, r, texte) => {
+        const li = ul.children[i]; if (!li) return;
+        li.className = { encours: 'encours', ok: 'fait', echec: 'echec', saute: 'saute' }[r.etat] || '';
+        li.textContent = r.nom + (texte && r.etat === 'encours' ? ' · ' + texte.replace(/^.*? : /, '') : r.erreur && r.etat !== 'encours' ? ' · ' + r.erreur : '');
+        if (r.etat === 'encours') anim.zone(zonePour(texte || r.nom));
+      },
+      () => S.essai?.arret || S.v !== v,
+      etapes => { ul.innerHTML = etapes.map(x => `<li>${esc(x.nom)}</li>`).join(''); });
+  } catch (e){ journal('! Essai : ' + e.message); toast('Essai interrompu : ' + e.message, true); }
+  finally {
+    S.occupe = false;
+    if (S.essai) S.essai.res = res;
+    etatConnecte(); afficherDiag();
+    if (S.v) verrouEcran(true);
+    rendreEssai();
+  }
+}
+function rendreEssai(){
+  const e = S.essai, res = e?.res;
+  $('essaiArret').hidden = true;
+  if (!res){ $('essai').hidden = true; return; }
+  const ok = res.etapes.filter(x => x.etat === 'ok').length;
+  $('essaiEtapes').hidden = true; // remplacée par les résultats détaillés
+  $('essaiTitre').textContent = `Essai terminé : ${ok} étape${ok > 1 ? 's' : ''} sur ${res.etapes.length}`;
+  $('essaiResultats').innerHTML = res.etapes.map(x => `<details class="essai-etape ${x.etat}"${x.etat === 'echec' ? ' open' : ''}>
+      <summary><span class="pastille">${x.etat === 'ok' ? '✓' : x.etat === 'echec' ? '✕' : '–'}</span> ${esc(x.nom)}${x.duree != null ? ` <span class="note">${nf(x.duree / 1000, 1)} s</span>` : ''}</summary>
+      ${x.erreur ? `<p class="message erreur">${esc(x.erreur)}</p>` : ''}${x.note ? `<p class="note">${esc(x.note)}</p>` : ''}
+      ${x.lignes?.length ? `<dl class="valeurs">${x.lignes.map(([n, val]) => `<dt>${esc(n)}</dt><dd>${esc(val)}</dd>`).join('')}</dl>` : ''}</details>`).join('');
+  $('essaiFin').hidden = false;
+}
+async function partagerEssai(){
+  const e = S.essai; if (!e?.res) return;
+  sauverJ();
+  const i = S.journal.lastIndexOf(S.journal.find(l => l.endsWith(e.marque)) || '');
+  const lignes = i >= 0 ? S.journal.slice(i) : S.journal.slice(-1500);
+  await partagerFichier([texteEssai(e.res, VERSION), '', `Navigateur : ${navigator.userAgent}`, '', '---- Journal de l\'essai ----', ...lignes].join('\n'), nomFichier('essai'), 'Essai Voyant');
+}
+
 // ---------- garage ----------
 function imprimer(html, titre){
   $('impression').innerHTML = html;
@@ -998,6 +1121,7 @@ function imprimer(html, titre){
   window.print();
 }
 const garage = monterGarage({ feuille, toast, historique, iphone: appliIphone, imprimer,
+  journal: { lignes: () => S.journal.length, debut: () => S.journal.find(l => l.includes('==== Voyant ouvert')) || S.journal[0] || '', partager: partagerJournal, vider: viderJournal },
   apresChangement: () => { if (S.v) afficherDiag(); } });
 
 // ---------- valise ----------
@@ -1013,6 +1137,10 @@ const valise = monterValise({
 $('btnConnecter').addEventListener('click', () => connecter(false));
 $('btnDemo').addEventListener('click', () => connecter(true));
 $('btnLancer').addEventListener('click', lancer);
+$('btnEssai').addEventListener('click', essai);
+$('essaiArret').addEventListener('click', () => { if (S.essai){ S.essai.arret = true; $('essaiArret').disabled = true; toast('L\'essai s\'arrête après l\'étape en cours.'); } });
+$('essaiPartager').addEventListener('click', partagerEssai);
+$('essaiFermer').addEventListener('click', () => { S.essai = null; $('essai').hidden = true; afficherDiag(); });
 $('btnDirect').addEventListener('click', basculerDirect);
 $('btnBatterie').addEventListener('click', testBatterie);
 $('btnLireOptions').addEventListener('click', lireOptions);
@@ -1069,6 +1197,7 @@ if (!navigator.bluetooth){
     ? 'Sur iPhone, Safari ne sait pas parler aux boîtiers Bluetooth : ouvre cette page dans l\'appli gratuite Bluefy (App Store).'
     : 'Ce navigateur ne sait pas parler aux boîtiers Bluetooth : ouvre cette page dans Chrome ou Edge.';
 }
+ecrireJ(`==== Voyant ouvert le ${dateLongue(Date.now())} (${VERSION})`);
 afficherDiag();
 proposerBoitier();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
