@@ -54,6 +54,21 @@ await c.changer(bl, 1); ok(t.clu['0140'] === 0x01, 'bip limiteur → toujours');
 const vi = opts.find(o => o.id === 'vitres');
 await c.changer(vi, 0); ok((t.uch['1B'] & 0x80) === 0, 'vitres au verrouillage → non');
 await c.changer(ss, 1); ok(t.uch['00AD'] === 0x00, 'Stop & Start réactivé');
+// v17 : écriture sans réponse (liaison qui hoquette) → la relecture tranche
+{
+  const dem = c.demander.bind(c);
+  c.demander = async (req, d) => /^2E/.test(req) ? (await dem(req, d), { refus: -1 }) : dem(req, d); // écrit, mais réponse perdue
+  let err = null; try { await c.changer(ss, 0); } catch (e){ err = e; }
+  ok(!err && t.uch['00AD'] === 0x80 && c.valeurs['ss-uch'] === 0, 'écriture passée sans réponse : vérifiée par relecture, pas d\'erreur' + (err ? ' (' + err.message + ')' : ''));
+  c.demander = async (req, d) => /^2E/.test(req) ? { refus: -1 } : dem(req, d); // rien n'arrive au calculateur
+  err = null; try { await c.changer(ss, 1); } catch (e){ err = e; }
+  ok(err && /pas changé/.test(err.message) && t.uch['00AD'] === 0x80, 'écriture perdue : signalée, réglage inchangé');
+  c.demander = async (req, d) => /^2E/.test(req) ? { refus: 0x22 } : dem(req, d);
+  err = null; try { await c.changer(ss, 1); } catch (e){ err = e; }
+  ok(err && /refuse/.test(err.message), 'vrai refus du calculateur : signalé');
+  delete c.demander;
+  await c.changer(ss, 1); ok(t.uch['00AD'] === 0x00, 'Stop & Start remis');
+}
 // après codage, le diagnostic standard doit remarcher
 ok(JSON.stringify(await v.codes('03')) === '["P0301","P0420"]', 'diagnostic OK après les options (en-tête remis)');
 ok(t.entete === '7DF', 'en-tête OBD standard');
@@ -370,7 +385,7 @@ console.log('\nextrait du journal :\n' + log.filter(l => l.startsWith('#')).join
   ok(parTx['740'] === 'VF15RRL0H49123456' && parTx['745'] === 'VF15RRL0H49123456' && parTx['743'] === 'VF15R4N0H48765432', 'VIN lus : ABS (22 F190), habitacle (21 81), tableau de bord');
   ok(!envoyes.some(q => /^(14|04|2E|3B|31|30)/.test(q)), 'contrôle avant achat : rien d\'écrit, rien d\'effacé');
   const etat = await vo.etat(), codes = new Map();
-  for (const [svc, st] of [['03', 'memorise'], ['07', 'attente'], ['0A', 'permanent']]) for (const c of await vo.codes(svc)){ if (!codes.has(c)) codes.set(c, { code: c, statuts: [] }); codes.get(c).statuts.push(st); }
+  for (const [svc, st] of [['03', 'memorise'], ['07', 'attente'], ['0A', 'permanent']]) for (const c of await vo.codes(svc) || []){ if (!codes.has(c)) codes.set(c, { code: c, statuts: [] }); codes.get(c).statuts.push(st); }
   const compteurs = {}; for (const p of [0x31, 0x30, 0x4E, 0x21, 0xA6]) compteurs[p] = await vo.valeur(p);
   const o = analyserOccasion({ etat, codes: [...codes.values()], compteurs, calculateurs: calcs, vin: 'VF15RRL0H49123456', kmAffiche: 87400 });
   const titres = o.points.map(p => p.titre);
@@ -413,4 +428,20 @@ console.log('\nextrait du journal :\n' + log.filter(l => l.startsWith('#')).join
   ok(/limite 108/.test(tracer([[0, 100], [1000, 104]], { largeur: 320, t0: 0, t1: 1000, repere: [-40, 108], d: 0 }).html), 'courbe : limite proche dessinée');
   const sw = await readFile(new URL('../public/sw.js', import.meta.url), 'utf8');
   ok(sw.includes("'js/occasion.js'") && sw.includes("'js/direct.js'"), 'nouveaux modules en cache');
+}
+
+// v17 : fiabilité — une lecture ratée n'est jamais « aucun défaut »
+{
+  const { lectureRatee } = await import(R + 'obd.js');
+  const rates = ['TIMEOUT', 'CAN ERROR', 'ERROR connexion perdue', '', '?', 'BUS INIT: ...ERROR', 'STOPPED', 'UNABLE TO CONNECT', 'BUFFER FULL'];
+  const bons = ['NO DATA', 'SEARCHING...\rNO DATA', '43 00', '43 01 03 01', 'BUS INIT: ...OK\rNO DATA', '7F 03 11'];
+  ok(rates.every(lectureRatee) && !bons.some(lectureRatee), 'lecture ratée reconnue (délai, erreur, coupure), NO DATA accepté');
+  let n = 0;
+  const fausse = rep => new Voiture({ envoyer: async () => { n++; return typeof rep === 'function' ? rep() : rep; }, journal(){} });
+  n = 0; ok(await fausse('CAN ERROR').codes('03') === null && n === 2, 'codes : erreur du boîtier → non lu (null) après 2 essais');
+  n = 0; ok(JSON.stringify(await fausse('NO DATA').codes('03')) === '[]' && n === 1, 'codes : NO DATA → aucun défaut');
+  let k = 0; n = 0;
+  ok(JSON.stringify(await fausse(() => k++ ? '43 01 04 20' : 'TIMEOUT').codes('03')) === '["P0420"]' && n === 2, 'codes : 2e essai réussi après un délai dépassé');
+  const sw = await readFile(new URL('../public/sw.js', import.meta.url), 'utf8');
+  ok(/setTimeout\(ok, 3500\)/.test(sw) && /voyant-v17/.test(sw), 'hors ligne : copie gardée servie si le réseau traîne');
 }

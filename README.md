@@ -98,6 +98,16 @@ Réglages à activer ou désactiver, rangés dans les calculateurs (`js/options.
   - valeur d'origine gardée sur le téléphone, avec un bouton « Tout remettre comme à l'origine ».
 - Ajouter une marque : décrire ses calculateurs et options dans `options.js`, avec des recettes vérifiées. Ne jamais en deviner.
 
+## Fiabilité
+
+- **Une lecture ratée n'est jamais « aucun défaut ».** Pour chaque liste de défauts, Voyant fait la différence entre une vraie réponse vide (`NO DATA`, `43 00`) et une absence de réponse (délai dépassé, `CAN ERROR`, liaison coupée…). Dans le second cas, il relit une fois, puis note la liste comme « non lue ». Le verdict devient alors « Lecture incomplète », jamais « Tout va bien ». L'état « Prêt pour le CT » et la comparaison avec le diagnostic précédent ne s'appuient pas sur un résultat incomplet.
+- **Cohérence :** si la voiture annonce N défauts (01 01) mais en donne une liste vide, la liste est relue avant de conclure.
+- **Coupure Bluetooth pendant un diagnostic :** la lecture s'arrête net avec un message clair, au lieu d'afficher un rapport auquel il manquerait des défauts.
+- **Écriture d'un réglage sans réponse du calculateur :** le réglage est relu pour savoir s'il a changé, au lieu de dire à tort « rien n'a été modifié ». Un vrai refus reste signalé comme tel. La valeur d'origine est gardée avant toute écriture : si la mémoire est pleine, rien n'est envoyé.
+- **Mémoire du téléphone pleine :** la connexion et le diagnostic continuent, et Voyant prévient une fois. Le Garage affiche l'erreur au lieu de perdre la modification sans rien dire.
+- **Réseau faible** (une barre, sous-sol) : au bout de 3,5 s, l'appli s'ouvre avec la copie gardée sur le téléphone.
+- **Erreurs imprévues :** elles sont notées dans le journal, que l'on peut partager depuis Garage > Dépannage.
+
 ## Fichiers
 - `public/js/obd.js` : Bluetooth, file de commandes ELM327, découpage des trames CAN, services OBD.
 - `public/js/demo.js` : Clio 4 simulée (moteur, boîtier T4, compteur) pour le mode démo et les tests.

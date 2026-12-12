@@ -30,7 +30,7 @@ export const ETAPES = [
       const e = await v.etat(), m = await v.codes('03'), a = await v.codes('07'), p = await v.codes('0A');
       const pret = e ? e.moniteurs.filter(x => x.pret).length : 0;
       return { lignes: [['Voyant moteur', e ? (e.voyant ? 'allumé' : 'éteint') : 'non lu'], ['Tests antipollution faits', e ? `${pret} sur ${e.moniteurs.length}` : 'non lu'],
-        ['Mémorisés', m.join(', ') || 'aucun'], ['En attente', a.join(', ') || 'aucun'], ['Permanents', p.join(', ') || 'aucun']] };
+        ...[['Mémorisés', m], ['En attente', a], ['Permanents', p]].map(([k, l]) => [k, !l ? 'non lu (pas de réponse)' : l.join(', ') || 'aucun'])] };
     } },
   { id: 'valeurs', nom: 'Valeurs standard', quand: ({ v }) => v.pids.size > 0,
     async faire({ v }){

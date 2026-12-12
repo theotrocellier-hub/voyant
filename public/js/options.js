@@ -299,11 +299,13 @@ export class Codage {
         const req = o.cmd(v, b);
         this.journal(`# ${o.nom} : écriture ${req} (avant ${hex2(b)})`);
         const w = await this.demander(req, 4000);
-        if (!Array.isArray(w)) throw new Error(`Le calculateur refuse le changement (${refus(w.refus)}). Rien n'a été modifié. Contact mis, moteur coupé ?`);
-        await pause(300);
+        // un vrai refus : rien n'a changé. Pas de réponse du tout : l'écriture a pu passer, seule la relecture le dit
+        if (!Array.isArray(w) && w.refus !== -1) throw new Error(`Le calculateur refuse le changement (${refus(w.refus)}). Rien n'a été modifié. Contact mis, moteur coupé ?`);
+        await pause(Array.isArray(w) ? 300 : 800);
       }
-      const relu = await this.octet(o);
-      if (relu == null || o.get(relu) !== v) throw new Error('Le calculateur a répondu, mais le réglage relu ne correspond pas. Réessaie.');
+      const relu = await this.octet(o) ?? await this.octet(o);
+      if (relu == null) throw new Error('Le calculateur ne répond plus : impossible de vérifier le réglage. Ouvre à nouveau l\'onglet Options pour voir son état réel.');
+      if (o.get(relu) !== v) throw new Error('Le réglage relu ne correspond pas : il n\'a pas changé. Réessaie, contact mis et moteur coupé.');
       this.valeurs[o.id] = v;
       return v;
     } finally { await this.terminer(); }
@@ -316,6 +318,8 @@ export class Codage {
     const tout = Codage.origines(), car = tout[this.vin] ||= {};
     if (car[o.id] !== undefined) return;
     car[o.id] = v;
-    localStorage.setItem('voyant:origines', JSON.stringify(tout));
+    // la valeur d'origine doit être gardée AVANT de modifier quoi que ce soit (sinon impossible de revenir en arrière)
+    try { localStorage.setItem('voyant:origines', JSON.stringify(tout)); }
+    catch { throw new Error('Mémoire du téléphone pleine : impossible de garder le réglage d\'origine, rien n\'a été modifié.'); }
   }
 }

@@ -22,7 +22,7 @@ const fmtV = v => v == null ? '–' : nf(v, 1) + ' V';
 const dateCourte = t => new Date(t).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const dateLongue = t => new Date(t).toLocaleString('fr-FR', { dateStyle: 'long', timeStyle: 'short' });
 const appliIphone = () => window.__obdApp === 'ios';
-const VERSION = 'voyant-v16'; // même nom que le cache de sw.js (vérifié par les tests)
+const VERSION = 'voyant-v17'; // même nom que le cache de sw.js (vérifié par les tests)
 const k24 = v => v > 18 ? 2 : 1; // camions, cars et gros utilitaires : circuit 24 V
 
 const CLE_JOURNAL = 'voyant:journal', MAX_JOURNAL = 4000; // avant S : chargerJournal() s'en sert
@@ -47,6 +47,16 @@ const STATUTS = {
 };
 
 function lireJson(cle){ try { return JSON.parse(localStorage.getItem(cle)); } catch { return null; } }
+// écriture sur le téléphone qui ne casse jamais ce qui est en cours (mémoire pleine, navigation privée) ; prévient une fois
+let pleinSignale = false;
+function stocker(cle, valeur){
+  try { localStorage.setItem(cle, typeof valeur === 'string' ? valeur : JSON.stringify(valeur)); return true; }
+  catch (e){
+    journal('! Mémoire du téléphone : ' + cle + ' pas gardé (' + (e?.name || e) + ')');
+    if (!pleinSignale){ pleinSignale = true; setTimeout(() => toast('Mémoire du téléphone pleine : ce résultat n\'a pas pu être gardé. Libère de la place (Garage > sauvegarde, puis efface l\'enregistrement des valeurs).', true), 0); }
+    return false;
+  }
+}
 
 // Journal technique : gardé sur le téléphone (coupure Bluetooth, rechargement, appli fermée), 4 000 lignes au plus.
 // Chaque ouverture de Voyant ajoute une ligne « ==== » datée : on retrouve le début d'une séance même le lendemain.
@@ -59,6 +69,9 @@ function sauverJ(){
 }
 const planifierJ = () => { if (!minuterieJ) minuterieJ = setTimeout(sauverJ, 1500); };
 addEventListener('pagehide', sauverJ);
+// filet de sécurité : une erreur imprévue est notée dans le journal (Theo peut l'envoyer) au lieu de passer inaperçue
+addEventListener('error', e => { journal('! Erreur inattendue : ' + (e.message || e.error) + (e.filename ? ` (${e.filename.split('/').pop()}:${e.lineno})` : '')); });
+addEventListener('unhandledrejection', e => { const r = e.reason; journal('! Erreur inattendue : ' + (r?.message || r) + (r?.stack ? ' | ' + String(r.stack).split('\n')[1]?.trim() : '')); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) sauverJ(); });
 // lignes répétées regroupées : une boucle qui s'emballe (« > ATRV », « < ERROR » mille fois) ne doit pas effacer le début du journal
 const RJ = { a: null, b: null, n: 0, attente: false };
@@ -171,7 +184,7 @@ async function connecter(demo, appareil = null, profond = false){
     S.v = null;
     const v = new Voiture(S.elm);
     await v.connecter(e => { msg.textContent = e + '…'; etat(e + '…', 'travail'); }, { profond });
-    if (!demo && t.device?.id) localStorage.setItem('voyant:boitier', JSON.stringify({ id: t.device.id, nom: t.nom }));
+    if (!demo && t.device?.id) stocker('voyant:boitier', { id: t.device.id, nom: t.nom });
     if (v.endormie){
       // contact coupé : on reprend la dernière voiture connectée (même boîtier) en attendant que le contact soit mis
       const derniere = voitures().filter(x => !x.demo).sort((a, b) => (b.vu || 0) - (a.vu || 0))[0];
@@ -407,15 +420,23 @@ async function lancer(occasion = null){
   };
   anim.demarrer();
   etat('Diagnostic…', 'travail');
+  // une coupure Bluetooth pendant la lecture rend le résultat faux (des défauts manqueraient) : on arrête net
+  const coupures0 = S.coupures || 0;
+  const liaison = () => { if ((S.coupures || 0) !== coupures0 || S.v !== v) throw Object.assign(new Error(
+    'La liaison Bluetooth a été coupée pendant la lecture. Relance le diagnostic : un résultat incomplet pourrait cacher des défauts.'), { coupure: true }); };
+  const etape0 = etape;
+  const etapeSure = async fn => { liaison(); const x = await etape0(fn); liaison(); return x; };
   try {
-    const marque = S.infos.marque, r = { date: Date.now(), infos: { ...S.infos }, demo: S.demo };
+    const marque = S.infos.marque, r = { date: Date.now(), infos: { ...S.infos }, demo: S.demo, nonLus: [] };
     const codes = new Map();
-    const ajouter = (liste, statut) => liste.forEach(c => { if (!codes.has(c)) codes.set(c, { code: c, statuts: [] }); codes.get(c).statuts.push(statut); });
+    const nonLu = quoi => { if (!r.nonLus.includes(quoi)) r.nonLus.push(quoi); };
+    const ajouter = (liste, statut, quoi) => (liste ?? (nonLu(quoi), [])).forEach(c => { if (!codes.has(c)) codes.set(c, { code: c, statuts: [] }); codes.get(c).statuts.push(statut); });
     if (uds){
       // voiture récente : défauts lus en UDS ; voyant déduit des défauts si l'état classique n'existe plus
       await etape(async () => {
         r.etat = await v.etat();
-        const l = await lireMoteurUds(v) || [];
+        const l0 = await lireMoteurUds(v), l = l0 || [];
+        if (!l0) nonLu('défauts du moteur');
         for (const d of l){
           const c = codes.get(d.code) || codes.set(d.code, { code: d.code, statuts: [], type: d.type }).get(d.code);
           for (const s of d.statuts) if (!c.statuts.includes(s)) c.statuts.push(s);
@@ -424,9 +445,15 @@ async function lancer(occasion = null){
       });
     } else {
       r.etat = await etape(() => v.etat());
-      ajouter(await etape(() => v.codes('03')), 'memorise');
-      ajouter(await etape(() => v.codes('07')), 'attente');
-      ajouter(await etape(() => v.codes('0A')), 'permanent');
+      if (!r.etat) nonLu('voyant moteur et tests antipollution');
+      let memo = await etape(() => v.codes('03'));
+      // la voiture annonce des défauts (01 01) mais la liste est vide : on relit une fois avant de conclure
+      if (memo && !memo.length && r.etat?.nb > 0){ journal(`# ${r.etat.nb} défaut(s) annoncé(s), liste vide : relecture`); memo = await v.codes('03'); }
+      if (memo && !memo.length && r.etat?.nb > 0){ memo = null; journal('# Liste des défauts toujours vide'); }
+      ajouter(memo, 'memorise', 'défauts mémorisés');
+      ajouter(await etape(() => v.codes('07')), 'attente', 'défauts en attente');
+      ajouter(await etape(() => v.codes('0A')), 'permanent', 'défauts permanents');
+      liaison();
       r.figee = await etape(() => v.conditions());
       if (v.can) r.rates = await etape(() => v.ratesCylindres());
     }
@@ -439,7 +466,8 @@ async function lancer(occasion = null){
     });
     r.tension = await v.tension() ?? S.infos.tension;
     S.infos.tension = r.infos.tension = r.tension;
-    r.calculateurs = autres ? await etape(li => lireCalculateurs(v, marque, nom => { li.textContent = 'Autres calculateurs : ' + nom; anim.zone(zonePour(nom)); }, { vin: !!occasion })) : null;
+    liaison();
+    r.calculateurs = autres ? await etapeSure(li => lireCalculateurs(v, marque, nom => { li.textContent = 'Autres calculateurs : ' + nom; anim.zone(zonePour(nom)); }, { vin: !!occasion })) : null;
     await etape(async () => {
       r.codes = await Promise.all([...codes.values()].map(async c => {
         const f = await fiche(c.code, marque);
@@ -457,6 +485,8 @@ async function lancer(occasion = null){
         }));
       }
     });
+    liaison();
+    if (r.nonLus.length) journal('# Pas lu : ' + r.nonLus.join(', '));
     r.actifs = actifs(r);
     if (occasion){
       r.occasion = analyserOccasion({ etat: r.etat, codes: r.codes, compteurs: r.compteurs, calculateurs: r.calculateurs, vin: r.infos.vin, kmAffiche: occasion.km });
@@ -469,7 +499,7 @@ async function lancer(occasion = null){
     enregistrerHistorique(r);
   } catch (e){
     journal('! ' + e.message);
-    toast('Diagnostic interrompu : ' + e.message, true);
+    toast(e.coupure ? e.message : 'Diagnostic interrompu : ' + e.message, true);
   } finally {
     anim.arreter();
     S.occupe = false;
@@ -488,6 +518,13 @@ function actifs(r){
 }
 
 function verdict(r){
+  const v = verdictLu(r);
+  // une partie n'a pas pu être lue : jamais « Tout va bien », et on le dit quel que soit le verdict
+  if (!r.nonLus?.length) return v;
+  const manque = `Voyant n'a pas pu lire : ${r.nonLus.join(', ')}. Relance le diagnostic (contact mis) avant de conclure.`;
+  return v.n >= 2 ? { ...v, texte: v.texte + ' ' + manque } : { n: Math.max(v.n, 1), titre: 'Lecture incomplète', texte: manque };
+}
+function verdictLu(r){
   const temp = r.compteurs?.[0x05]?.valeur;
   const act = r.actifs.map(a => a.c);
   const gmax = Math.max(0, ...act.map(c => c.g));
@@ -517,6 +554,7 @@ function controleTechnique(r){
   if (!r.etat || r.etat.sansTests) verifier.push('Ta voiture suit la norme récente (OBD sur UDS) ou ne donne pas l\'état de ses tests antipollution : Voyant ne peut pas dire s\'ils sont faits. Le contrôleur le verra avec son outil.');
   const non = (r.etat?.moniteurs || []).filter(m => !m.pret && !m.continu);
   if (non.length) verifier.push(`${non.length} test${non.length > 1 ? 's' : ''} antipollution pas encore fait${non.length > 1 ? 's' : ''} (${non.map(m => m.nom.toLowerCase()).join(', ')}) : c'est le signe d'un effacement récent ou d'une batterie débranchée. Roule une centaine de kilomètres, en ville et sur route, avant d'y aller.`);
+  if (r.nonLus?.length) verifier.unshift(`Lecture incomplète (${r.nonLus.join(', ')}) : relance le diagnostic avant de conclure.`);
   if (bloquant.length) return { n: 3, titre: 'Pas prêt', points: [...bloquant, ...verifier] };
   if (verifier.length) return { n: 1, titre: 'À vérifier', points: verifier };
   return { n: 0, titre: 'Prêt', points: ['Aucun voyant ni défaut qui bloquerait le contrôle, et tous les tests antipollution sont faits.'] };
@@ -525,7 +563,8 @@ function controleTechnique(r){
 // comparaison avec le diagnostic précédent de la même voiture
 function evolution(r){
   const vin = r.infos.vin, h = historique().filter(x => x.date < r.date && (vin ? x.vin === vin : x.marque === r.infos.marque && !!x.demo === r.demo));
-  const prec = h.find(x => x.type !== 'effacement');
+  if (r.nonLus?.length) return null; // codes pas lus : ils passeraient pour « disparus »
+  const prec = h.find(x => x.type !== 'effacement' && !x.incomplet);
   if (!prec) return null;
   const eff = h.find(x => x.type === 'effacement' && x.date > prec.date);
   const avant = new Set(prec.actifs || prec.codes), maintenant = r.actifs.map(a => a.cle);
@@ -564,6 +603,7 @@ function rendreRapport(r){
 
   parts.push(`<section class="bloc"><h2 class="titre-bloc">Moteur et antipollution${r.codes.length ? ` (${r.codes.length})` : ''}</h2>
     ${r.codes.length ? `<ul class="codes">${r.codes.map(c => codeHtml(c, etiq(c.code))).join('')}</ul>`
+      : r.nonLus?.length ? `<div class="carte vide-carte"><p>Aucun défaut trouvé, mais pas lu : ${esc(r.nonLus.join(', '))}.</p></div>`
       : '<div class="carte vide-carte"><p>Aucun défaut moteur, ni mémorisé, ni en attente, ni permanent.</p></div>'}</section>`);
 
   const rh = ratesHtml(r);
@@ -709,7 +749,7 @@ function texteRapport(r){
   L.push(`Verdict : ${r.verdict.titre}. ${r.verdict.texte}`, '');
   L.push('Moteur et antipollution :');
   if (r.codes.length) for (const c of r.codes){ L.push(ligneCode(c)); L.push('  ' + c.conseil); }
-  else L.push('Aucun défaut.');
+  else L.push(r.nonLus?.length ? 'Aucun défaut trouvé, mais pas lu : ' + r.nonLus.join(', ') + '.' : 'Aucun défaut.');
   for (const k of r.calculateurs || []) if (k.codes.length){
     L.push('', k.nom + ' :');
     for (const d of k.codes){ L.push(ligneCode(d)); L.push('  ' + d.conseil); }
@@ -782,7 +822,7 @@ async function effacer(){
     const n = autres.length ? await effacerCalculateurs(S.v, autres) : 0;
     const h = historique();
     h.unshift({ type: 'effacement', voiture: S.voitureId, date: Date.now(), vin: S.infos.vin, marque: S.infos.marque, demo: S.demo, actifs: S.rapport.actifs.map(a => a.cle) });
-    localStorage.setItem('voyant:historique', JSON.stringify(h.slice(0, 60)));
+    stocker('voyant:historique', h.slice(0, 60));
     journal(`# Défauts effacés (moteur${autres.length ? ` + ${n}/${autres.length} calculateurs` : ''})`);
     toast(autres.length && n < autres.length ? `Moteur effacé, ${autres.length - n} calculateur(s) ont refusé. Nouveau diagnostic…` : 'Défauts effacés. Nouveau diagnostic…');
   } catch (e){
@@ -801,8 +841,8 @@ function enregistrerHistorique(r){
   const h = historique();
   h.unshift({ type: 'diagnostic', voiture: S.voitureId, date: r.date, vin: r.infos.vin, marque: r.infos.marque, demo: r.demo, n: r.verdict.n, titre: r.verdict.titre,
     codes: [...r.codes.map(c => c.code), ...(r.calculateurs || []).flatMap(k => k.codes.map(d => d.code))], actifs: r.actifs.map(a => a.cle),
-    ...(r.occasion ? { occasion: r.occasion.titre } : {}) });
-  localStorage.setItem('voyant:historique', JSON.stringify(h.slice(0, 60)));
+    ...(r.occasion ? { occasion: r.occasion.titre } : {}), ...(r.nonLus?.length ? { incomplet: true } : {}) });
+  stocker('voyant:historique', h.slice(0, 60));
 }
 function afficherHistorique(){
   const h = historique().filter(x => !S.rapport || x.date !== S.rapport.date).slice(0, 12);
@@ -1419,7 +1459,7 @@ $('valeurs').addEventListener('click', e => {
   const p = +b.dataset.pid;
   if (S.suivis.has(p)) S.suivis.delete(p);
   else { S.suivis.add(p); if (S.suivis.size > 3) S.suivis.delete(S.suivis.values().next().value); }
-  localStorage.setItem('voyant:suivis', JSON.stringify([...S.suivis]));
+  stocker('voyant:suivis', [...S.suivis]);
   for (const x of $('valeurs').querySelectorAll('button[data-pid]')) x.setAttribute('aria-pressed', S.suivis.has(+x.dataset.pid));
   majCourbes(true);
 });
@@ -1471,7 +1511,7 @@ $('optListe').addEventListener('click', e => {
 $('optMarque').addEventListener('change', e => {
   if (e.target.id !== 'choixMarque' || !S.infos) return;
   S.infos.marque = e.target.value === 'Autre' ? '' : e.target.value;
-  localStorage.setItem('voyant:marque:' + (S.infos.vin || '?'), S.infos.marque);
+  stocker('voyant:marque:' + (S.infos.vin || '?'), S.infos.marque);
   S.options = null;
   etatConnecte(); afficherOptions();
 });
