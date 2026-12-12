@@ -185,7 +185,25 @@ export async function demanderDefautsUds(v, delai = 2500){
   return { r, q: MASQUE_UDS };
 }
 
-export async function lireCalculateurs(v, marque, progres = () => {}){
+// VIN enregistré dans le calculateur adressé (contrôle avant achat) : 22 F190 (UDS), sinon 21 81 (calculateurs Renault en KWP :
+// 17 caractères suivis d'un CRC sur 2 octets, celui que calcule l'outil « vin_crc » de DDT4all). Lecture seule.
+// Renvoie le VIN, 'vierge' (pièce jamais programmée : que des 0, des espaces ou FF) ou null (illisible).
+export function vinOctets(o){
+  if (!o || o.length < 17) return null;
+  const b = o.slice(0, 17);
+  if (b.every(x => x === 0x00 || x === 0xFF || x === 0x20 || x === 0x30)) return 'vierge';
+  const t = String.fromCharCode(...b).toUpperCase();
+  return /^[A-HJ-NPR-Z0-9]{17}$/.test(t) ? t : null;
+}
+export async function lireVinCalculateur(v, type){
+  const r = await v.demander('22F190', 1500);
+  if (r?.ok && r.ok[1] === 0xF1 && r.ok[2] === 0x90) return vinOctets(r.ok.slice(3));
+  if (type === 'kwp'){ const k = await v.demander('2181', 1500); if (k?.ok && k.ok[1] === 0x81) return vinOctets(k.ok.slice(2)); }
+  return null;
+}
+
+// o.vin : lire aussi le VIN de chaque calculateur qui répond (contrôle avant achat)
+export async function lireCalculateurs(v, marque, progres = () => {}, o = {}){
   const liste = await cibles(marque), trouves = [];
   try {
     for (const [i, c] of liste.entries()){
@@ -201,7 +219,9 @@ export async function lireCalculateurs(v, marque, progres = () => {}){
       }
       let codes = r.ok ? decoder(r.ok, type) : [];
       if (codes.length) codes = await confirmer(v, c, q, type, codes);
-      trouves.push({ ...c, lisible: !!r.ok, type: r.ok ? type : null, codes });
+      const k = { ...c, lisible: !!r.ok, type: r.ok ? type : null, codes };
+      if (o.vin) try { k.vin = await lireVinCalculateur(v, k.type || (c.maison ? 'bmw' : 'uds')); } catch { k.vin = null; }
+      trouves.push(k);
     }
   } finally { await v.retablir(); }
   return trouves;

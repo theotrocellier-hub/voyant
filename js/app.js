@@ -2,13 +2,15 @@
 // Onglet Diagnostic : défauts du moteur et des autres calculateurs, rapport, contrôle technique, effacement,
 // test batterie, valeurs en direct, historique. Onglet Options : réglages de la voiture à activer ou désactiver.
 
-import { TransportBle, Elm, Voiture, ErreurVoiture, pause } from './obd.js';
+import { TransportBle, Elm, Voiture, ErreurVoiture, pause, PIDS } from './obd.js';
 import { TransportDemo } from './demo.js';
-import { fiche, GRAVITES } from './codes.js';
+import { fiche, GRAVITES, analyserRecherche, chercherFiches } from './codes.js';
 import { lireVin, MARQUES } from './marques.js';
 import { Codage, optionsPour, MARQUES_OPTIONS, ssAutresPour } from './options.js';
 import { essaiComplet, texteEssai } from './essai.js';
-import { lireCalculateurs, effacerCalculateurs, profil, lireMoteurUds } from './calculateurs.js';
+import { lireCalculateurs, effacerCalculateurs, profil, lireMoteurUds, typePanne } from './calculateurs.js';
+import { analyserOccasion, lireKm } from './occasion.js';
+import { Enregistrement, tracer, FENETRE, CLE_ENREG, nfd } from './direct.js';
 import { Scanner3D, zonePour } from './anim3d.js';
 import { monterValise } from './valise.js';
 import { monterGarage, noterConnexion, voitures, rappels, appliquerTheme, plaqueHtml, plaqueDe } from './garage.js';
@@ -20,12 +22,13 @@ const fmtV = v => v == null ? '–' : nf(v, 1) + ' V';
 const dateCourte = t => new Date(t).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const dateLongue = t => new Date(t).toLocaleString('fr-FR', { dateStyle: 'long', timeStyle: 'short' });
 const appliIphone = () => window.__obdApp === 'ios';
-const VERSION = 'voyant-v15'; // même nom que le cache de sw.js (vérifié par les tests)
+const VERSION = 'voyant-v16'; // même nom que le cache de sw.js (vérifié par les tests)
 const k24 = v => v > 18 ? 2 : 1; // camions, cars et gros utilitaires : circuit 24 V
 
 const CLE_JOURNAL = 'voyant:journal', MAX_JOURNAL = 4000; // avant S : chargerJournal() s'en sert
 const S = { t: null, elm: null, v: null, demo: false, infos: null, rapport: null, codage: null, options: null,
-  occupe: false, direct: false, boucle: null, reconnexion: false, journal: chargerJournal() };
+  occupe: false, direct: false, boucle: null, reconnexion: false, journal: chargerJournal(),
+  suivis: new Set(lireJson('voyant:suivis') || [0x0C]), tours: [], enreg: Enregistrement.depuis(lireJson(CLE_ENREG)), dernieres: {} };
 
 const anim = new Scanner3D(document.getElementById('scan3d')), animOpt = new Scanner3D(document.getElementById('scan3dOpt'));
 // voiture 3D en vitrine (accueil et voiture connectée) : tourne seulement quand elle est à l'écran
@@ -42,6 +45,8 @@ const STATUTS = {
   attente: { nom: 'En attente', aide: 'Vu une fois, pas encore confirmé. S\'il revient, il sera mémorisé.' },
   permanent: { nom: 'Permanent', aide: 'Reste même après un effacement, jusqu\'à ce que la voiture vérifie elle-même la réparation en roulant.' },
 };
+
+function lireJson(cle){ try { return JSON.parse(localStorage.getItem(cle)); } catch { return null; } }
 
 // Journal technique : gardé sur le téléphone (coupure Bluetooth, rechargement, appli fermée), 4 000 lignes au plus.
 // Chaque ouverture de Voyant ajoute une ligne « ==== » datée : on retrouve le début d'une séance même le lendemain.
@@ -215,6 +220,7 @@ async function identifier(v, t, demo){
     protocole: v.nomProtocole, version: v.version, boitier: t.nom };
   journal('# Voiture : ' + JSON.stringify(S.infos));
   S.voitureId = noterConnexion(S.infos, demo).id;
+  if (S.infos.marque) remplirMarquesCode(S.infos.marque);
 }
 
 // Contact coupé : on regarde régulièrement si la voiture répond (toutes les 4 s pendant 3 min, puis toutes les 15 s
@@ -250,7 +256,8 @@ async function perdu(t){
   if (S.t !== t || S.reconnexion) return;
   S.coupures = (S.coupures || 0) + 1; // les tests en cours s'arrêtent (voir testBatterie)
   if (t.reconnecter && !t.ferme && S.v){
-    S.reconnexion = true; S.direct = false;
+    const enDirect = S.direct;
+    S.reconnexion = true; S.direct = false; S.jetonDirect = null;
     etat('Reconnexion…', 'travail');
     toast('Liaison Bluetooth perdue : reconnexion…');
     journal('# Coupure Bluetooth, reconnexion');
@@ -259,8 +266,9 @@ async function perdu(t){
         await S.v.connecter(() => {});
         S.reconnexion = false;
         etatConnecte();
-        toast('Boîtier reconnecté.');
+        toast('Boîtier reconnecté.' + (enDirect ? ' Les valeurs en direct reprennent.' : ''));
         afficherDiag();
+        if (enDirect && !S.occupe){ await S.boucle; S.boucle = null; basculerDirect(); }
         return;
       }
     } catch (e){ journal('! ' + e.message); }
@@ -271,7 +279,8 @@ async function perdu(t){
 
 function deconnecte(t){
   if (S.t !== t) return;
-  S.direct = false;
+  S.direct = false; S.jetonDirect = null;
+  if (S.enreg?.actif){ S.enreg.arreter(); sauverEnreg(); journal('# Enregistrement des valeurs : arrêté (boîtier déconnecté)'); }
   S.coupures = (S.coupures || 0) + 1;
   S.elm?.tuer(); // ce qui tournait encore sur l'ancienne connexion ne doit plus rien envoyer au boîtier
   S.t = S.elm = S.v = S.codage = S.options = null; S.occupe = false;
@@ -279,7 +288,7 @@ function deconnecte(t){
   etat('Non connecté');
   verrouEcran(false);
   $('progression').hidden = $('optProgression').hidden = true;
-  afficherDiag(); afficherOptions(); proposerBoitier();
+  afficherDiag(); afficherOptions(); proposerBoitier(); rendreEnreg(); majCourbes(true);
   toast('Boîtier déconnecté.');
 }
 async function deconnecter(){
@@ -304,15 +313,15 @@ async function proposerBoitier(){
 
 // ---------- partage d'un fichier texte (journal, essai) ----------
 // fichier par la feuille de partage (Messages, Mail, WhatsApp, Fichiers…), sinon texte, sinon presse-papiers, sinon téléchargement
-async function partagerFichier(texte, nom, titre){
-  let f = null; try { f = new File([texte], nom, { type: 'text/plain' }); } catch {}
+async function partagerFichier(texte, nom, titre, type = 'text/plain'){
+  let f = null; try { f = new File([texte], nom, { type }); } catch {}
   try { if (f && navigator.canShare?.({ files: [f] })){ await navigator.share({ files: [f], title: titre }); return 'partage'; } }
   catch (e){ if (e.name === 'AbortError') return 'annule'; journal('! Partage du fichier : ' + e.message); }
   try { if (navigator.share){ await navigator.share({ title: titre, text: texte }); return 'partage'; } }
   catch (e){ if (e.name === 'AbortError') return 'annule'; journal('! Partage du texte : ' + e.message); }
   try { await navigator.clipboard.writeText(texte); toast(titre + ' copié : colle-le dans un message.'); return 'copie'; } catch {}
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([texte], { type: 'text/plain' })); a.download = nom; a.click();
+  a.href = URL.createObjectURL(new Blob([texte], { type })); a.download = nom; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   return 'fichier';
 }
@@ -359,7 +368,7 @@ function afficherDiag(){
       <button class="lien" type="button" data-aller="garage">Voir le garage</button></div>` : '');
   }
   const dort = co && !!S.v.endormie;
-  $('btnLancer').disabled = dort; $('btnBatterie').disabled = dort;
+  $('btnLancer').disabled = dort; $('btnBatterie').disabled = dort; $('btnOccasion').disabled = dort;
   $('contactCoupe').hidden = !dort;
   if (dort) $('contactCoupe').innerHTML = (S.guetFini
     ? 'La voiture ne répond toujours pas : je ne guette plus le contact, pour ne pas user la batterie. Mets le contact, puis touche « Réessayer ».'
@@ -368,20 +377,23 @@ function afficherDiag(){
   $('rapport').hidden = !co || !S.rapport;
   if (co && S.rapport) rendreRapport(S.rapport);
   $('batterie').hidden = !co || (S.occupe && !S.testBatterie);
-  $('direct').hidden = !co || S.occupe && !S.direct;
+  $('direct').hidden = !(co || S.enreg) || S.occupe && !S.direct;
+  $('btnDirect').disabled = !co;
   afficherHistorique();
 }
 
 const can11 = v => v.can && /^[68]$/.test(v.protocole || '');
 
-async function lancer(){
+// occasion : contrôle avant achat ({ km } affiché au tableau de bord, ou null) ; lit en plus le VIN de chaque calculateur
+async function lancer(occasion = null){
   if (S.occupe || !S.v) return;
   await arreterDirect();
   S.occupe = true; S.rapport = null;
   afficherDiag();
   $('progression').hidden = false;
+  $('progression').querySelector('h2').textContent = occasion ? 'Contrôle avant achat…' : 'Diagnostic en cours…';
   const v = S.v, autres = can11(v), uds = !!v.uds;
-  const AUTRES = 'Autres calculateurs (ABS, airbag, boîte…)';
+  const AUTRES = occasion ? 'Autres calculateurs et leur VIN' : 'Autres calculateurs (ABS, airbag, boîte…)';
   const etapes = uds
     ? ['Voyant et défauts du moteur', 'Compteurs et température', ...(autres ? [AUTRES] : []), 'Explication des codes']
     : ['Voyant et tests antipollution', 'Défauts mémorisés', 'Défauts en attente', 'Défauts permanents', 'Conditions au moment de la panne',
@@ -427,7 +439,7 @@ async function lancer(){
     });
     r.tension = await v.tension() ?? S.infos.tension;
     S.infos.tension = r.infos.tension = r.tension;
-    r.calculateurs = autres ? await etape(li => lireCalculateurs(v, marque, nom => { li.textContent = 'Autres calculateurs : ' + nom; anim.zone(zonePour(nom)); })) : null;
+    r.calculateurs = autres ? await etape(li => lireCalculateurs(v, marque, nom => { li.textContent = 'Autres calculateurs : ' + nom; anim.zone(zonePour(nom)); }, { vin: !!occasion })) : null;
     await etape(async () => {
       r.codes = await Promise.all([...codes.values()].map(async c => {
         const f = await fiche(c.code, marque);
@@ -446,6 +458,10 @@ async function lancer(){
       }
     });
     r.actifs = actifs(r);
+    if (occasion){
+      r.occasion = analyserOccasion({ etat: r.etat, codes: r.codes, compteurs: r.compteurs, calculateurs: r.calculateurs, vin: r.infos.vin, kmAffiche: occasion.km });
+      journal('# Contrôle avant achat : ' + JSON.stringify({ n: r.occasion.n, points: r.occasion.points.map(p => p.titre), vins: r.occasion.vins, km: occasion.km }));
+    }
     r.verdict = verdict(r);
     r.ct = controleTechnique(r);
     r.evolution = evolution(r);
@@ -528,6 +544,7 @@ function rendreRapport(r){
   const etiq = k => revenus.has(k) ? 'Revenu' : nouveaux.has(k) ? 'Nouveau' : '';
   const lus = r.calculateurs ? r.calculateurs.length + 1 : 1;
   const parts = [];
+  if (r.occasion) parts.push(occasionHtml(r));
   parts.push(`<div class="verdict n${r.verdict.n}"><div class="niveau">${esc(r.verdict.titre)}</div><p>${esc(r.verdict.texte)}</p>
     <p class="meta">${esc(marque)}${r.demo ? ' (démo)' : ''} · ${esc(dateCourte(r.date))} · ${lus} calculateur${lus > 1 ? 's' : ''} lu${lus > 1 ? 's' : ''}</p></div>`);
   parts.push(`<div class="chiffres">
@@ -604,6 +621,21 @@ function rendreRapport(r){
   $('rapport').innerHTML = `<div class="rapport">${parts.join('')}</div>`;
 }
 
+// contrôle avant achat : verdict, indices trouvés, chiffres lus, VIN de chaque calculateur, vérifications à faire soi-même
+function occasionHtml(r){
+  const o = r.occasion;
+  const ligne = ([k, v]) => `<li><span>${esc(k)}</span><span class="v${/^[A-HJ-NPR-Z0-9]{17}$/.test(v) ? ' mono' : ''}">${esc(v)}</span></li>`;
+  return `<div class="verdict n${o.n}"><p class="surtitre">Contrôle avant achat</p><div class="niveau">${esc(o.titre)}</div><p>${esc(o.texte)}</p>
+      <p class="meta">${esc(r.infos.marque || 'Voiture')}${r.demo ? ' (démo)' : ''} · ${esc(dateCourte(r.date))}</p></div>
+    <section class="carte"><h2>Ce que la voiture révèle</h2>
+      <ul class="signes">${o.points.map(p => `<li class="${p.n == null ? 'info' : 's' + p.n}"><b>${esc(p.titre)}</b><span>${esc(p.texte)}</span></li>`).join('')}</ul>
+      ${o.lignes.length ? `<ul class="liste">${o.lignes.map(ligne).join('')}</ul>` : ''}
+      ${o.vins.length > 1 ? `<details><summary>VIN de chaque calculateur (${o.vins.length})</summary><ul class="liste">${o.vins.map(ligne).join('')}</ul></details>` : ''}
+      <div class="a-faire"><h3>À vérifier toi-même</h3><ul class="points">${o.conseils.map(c => `<li>${esc(c)}</li>`).join('')}</ul></div>
+      <p class="note">Ce sont des indices, pas des preuves : un vendeur honnête aura une explication et une facture.</p></section>
+    <h2 class="titre-bloc">Diagnostic complet</h2>`;
+}
+
 const listeFr = l => l.length < 2 ? l.join('') : l.slice(0, -1).join(', ') + ' et ' + l.at(-1);
 // compteurs de ratés d'allumage par cylindre : affichés s'il y en a, ou si un code de ratés est présent
 function ratesHtml(r){
@@ -655,12 +687,21 @@ function codeHtml(c, marque = ''){
       ${f.causes.length ? `<div><h3>Causes probables</h3><ul>${f.causes.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
       <div class="conseil"><h3>Que faire</h3><p>${esc(c.conseil)}</p></div>
       <p class="note">${esc(f.domaine)} · ${c.statuts.map(s => STATUTS[s].aide).join(' ')}</p>
+      ${f.connu ? '' : `<a class="lien-ext" href="${esc(lienRecherche(c.code, S.rapport?.infos.marque || S.infos?.marque))}" target="_blank" rel="noopener noreferrer">Chercher ${esc(c.code)} sur internet</a>`}
     </div></li>`;
 }
 
 function texteRapport(r){
   const i = r.infos, L = [];
   const ligneCode = c => `• ${c.code} – ${c.fiche.titre}${c.type ? ' (' + c.type + ')' : ''} [${c.statuts.map(s => STATUTS[s].nom.toLowerCase()).join(', ')} ; ${GRAVITES[c.g].nom.toLowerCase()}]`;
+  const o = r.occasion;
+  if (o){
+    L.push(`Contrôle avant achat – ${dateLongue(r.date)}${r.demo ? ' (démo)' : ''}`, `Verdict : ${o.titre}. ${o.texte}`, '');
+    for (const p of o.points) L.push(`• ${p.titre} : ${p.texte}`);
+    if (o.lignes.length) L.push('', ...o.lignes.map(([k, v]) => `${k} : ${v}`));
+    if (o.vins.length > 1) L.push('', 'VIN de chaque calculateur :', ...o.vins.map(([k, v]) => `  ${k} : ${v}`));
+    L.push('', '----', '');
+  }
   L.push(`Diagnostic Voyant – ${dateLongue(r.date)}${r.demo ? ' (démo)' : ''}`);
   L.push(`Voiture : ${i.marque || 'non identifiée'}${i.pays ? ' (' + i.pays + ')' : ''}${i.vin ? ' · VIN ' + i.vin : ''}`);
   if (r.tension) L.push(`Batterie : ${fmtV(r.tension)}`);
@@ -689,7 +730,7 @@ async function partager(){
   const r = S.rapport; if (!r) return;
   const texte = texteRapport(r);
   try {
-    if (navigator.share){ await navigator.share({ title: 'Diagnostic de ma voiture', text: texte }); return; }
+    if (navigator.share){ await navigator.share({ title: r.occasion ? 'Contrôle avant achat' : 'Diagnostic de ma voiture', text: texte }); return; }
   } catch (e){ if (e.name === 'AbortError') return; }
   try { await navigator.clipboard.writeText(texte); toast('Rapport copié : colle-le dans un message.'); }
   catch {
@@ -759,7 +800,8 @@ function historique(){ try { return JSON.parse(localStorage.getItem('voyant:hist
 function enregistrerHistorique(r){
   const h = historique();
   h.unshift({ type: 'diagnostic', voiture: S.voitureId, date: r.date, vin: r.infos.vin, marque: r.infos.marque, demo: r.demo, n: r.verdict.n, titre: r.verdict.titre,
-    codes: [...r.codes.map(c => c.code), ...(r.calculateurs || []).flatMap(k => k.codes.map(d => d.code))], actifs: r.actifs.map(a => a.cle) });
+    codes: [...r.codes.map(c => c.code), ...(r.calculateurs || []).flatMap(k => k.codes.map(d => d.code))], actifs: r.actifs.map(a => a.cle),
+    ...(r.occasion ? { occasion: r.occasion.titre } : {}) });
   localStorage.setItem('voyant:historique', JSON.stringify(h.slice(0, 60)));
 }
 function afficherHistorique(){
@@ -767,7 +809,7 @@ function afficherHistorique(){
   $('historique').hidden = !h.length;
   $('histListe').innerHTML = h.map(x => x.type === 'effacement'
     ? `<li class="eff"><div class="ligne1"><span>${esc(dateCourte(x.date))}</span><span>${esc(x.marque || 'Voiture')}${x.demo ? ' (démo)' : ''}</span></div><span>Défauts effacés</span></li>`
-    : `<li><div class="ligne1"><span>${esc(dateCourte(x.date))}</span><span>${esc(x.marque || 'Voiture')}${x.demo ? ' (démo)' : ''}</span></div>
+    : `<li><div class="ligne1"><span>${esc(dateCourte(x.date))}</span><span>${esc(x.marque || 'Voiture')}${x.demo ? ' (démo)' : ''}${x.occasion ? ' · avant achat' : ''}</span></div>
       <span class="pastille c${x.n}">${esc(x.titre)}</span>
       <span class="codesH">${x.codes.length ? esc(x.codes.join(' · ')) : 'Aucun défaut'}</span></li>`).join('');
 }
@@ -880,36 +922,200 @@ function verdictBatterie(repos, mini, charge, conso){
 }
 
 // ---------- valeurs en direct ----------
+// Une courbe par valeur suivie (3 au plus, touchées dans la liste), chacune avec sa propre échelle. Les valeurs suivies
+// sont lues à chaque tour, les autres un tour sur six. Enregistrement : chaque tour est gardé (aussi sur le téléphone,
+// toutes les 10 s), puis partagé en fichier CSV. Après une coupure Bluetooth suivie d'une reconnexion, tout reprend seul.
 const ORDRE = [0x0C, 0x0D, 0x05, 0x5C, 0x42, 0x5B, 0x04, 0x11, 0x49, 0x0B, 0x10, 0x0F, 0x46, 0x06, 0x07, 0x08, 0x09, 0x0E, 0x23, 0x2C, 0x2F, 0x52,
   0x5E, 0x3C, 0x78, 0x85, 0x33, 0xA6, 0x1F];
+const heureCourte = t => new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+const dureeS = sec => sec < 60 ? `${Math.round(sec)} s` : sec < 3600 ? `${Math.floor(sec / 60)} min ${String(Math.round(sec % 60)).padStart(2, '0')} s` : `${Math.floor(sec / 3600)} h ${String(Math.floor(sec % 3600 / 60)).padStart(2, '0')}`;
+
 async function basculerDirect(){
   if (S.direct) return arreterDirect();
   if (S.occupe || !S.v) return;
   const pids = ORDRE.filter(p => S.v.pids.has(p));
   if (!pids.length){ toast('La voiture ne donne pas de valeurs en direct.', true); return; }
-  S.direct = true;
+  S.direct = true; S.pidsDirect = pids; S.tours = []; S.dernieres = {};
   $('btnDirect').textContent = 'Arrêter'; $('btnDirect').setAttribute('aria-pressed', 'true');
-  $('valeurs').innerHTML = pids.map(p => `<dt id="n${p}">…</dt><dd id="v${p}">…</dd>`).join('');
-  const v = S.v;
+  $('valeurs').innerHTML = pids.map(p => `<button type="button" class="val" data-pid="${p}" aria-pressed="${S.suivis.has(p)}">
+    <span class="n">${esc(PIDS[p].nom)}</span><span class="v" id="v${p}">…</span></button>`).join('');
+  rendreEnreg(); majCourbes(true);
+  const v = S.v, jeton = S.jetonDirect = {};
+  const tourne = () => S.direct && S.v === v && S.jetonDirect === jeton;
   S.boucle = (async () => {
-    while (S.direct && S.v === v){
+    let n = 0, sauve = Date.now();
+    while (tourne()){
       if (document.hidden){ await pause(500); continue; }
-      for (const p of pids){
-        if (!S.direct) break;
+      const suivis = pids.filter(p => S.suivis.has(p));
+      const liste = suivis.length && n % 6 ? suivis : pids;
+      const t = Date.now(), lus = [];
+      for (const p of liste){
+        if (!tourne()) break;
         const x = await v.valeur(p);
-        const dt = $('n' + p), dd = $('v' + p);
-        if (!dt) continue;
-        if (x){ dt.textContent = x.nom; dd.textContent = nf(x.valeur, x.d) + (x.unite ? ' ' + x.unite : ''); dd.classList.toggle('hors', !!x.hors); }
-        else dd.textContent = '–';
+        majValeur(p, x);
+        if (x) lus.push(x);
       }
+      n++;
+      if (!tourne()) break;
+      noterTour(t, lus);
+      if (S.enreg?.actif && Date.now() - sauve > 10000){ sauverEnreg(); sauve = Date.now(); }
+      const reste = 350 - (Date.now() - t);
+      if (reste > 0) await pause(reste);
     }
-  })();
+  })().catch(e => journal('! Valeurs en direct : ' + e.message));
+}
+function majValeur(p, x){
+  const dd = $('v' + p);
+  if (x) S.dernieres[p] = x;
+  if (!dd) return;
+  if (x){ dd.textContent = nfd(x.valeur, x.d) + (x.unite ? ' ' + x.unite : ''); dd.classList.toggle('hors', !!x.hors); }
+  else dd.textContent = '–';
+}
+function noterTour(t, lus){
+  if (!lus.length) return;
+  const vals = {}; for (const x of lus) vals[x.pid] = x.valeur;
+  S.tours.push({ t, v: vals });
+  while (S.tours.length && S.tours[0].t < t - FENETRE - 5000) S.tours.shift();
+  if (S.enreg?.actif && !S.enreg.ajouter(t, lus)){
+    sauverEnreg(); rendreEnreg();
+    toast('Enregistrement plein : il s\'arrête. Partage le fichier.');
+  }
+  rendreEnregStatut(); majCourbes();
 }
 async function arreterDirect(){
   if (S.ratesLive){ S.ratesLive = false; await S.boucleRates; S.boucleRates = null; const el = $('ratesCarte'); if (el && S.rapport) el.outerHTML = ratesHtml(S.rapport); }
-  S.direct = false;
+  S.direct = false; S.jetonDirect = null;
   if (S.boucle){ await S.boucle; S.boucle = null; }
+  if (S.enreg?.actif){ S.enreg.arreter(); sauverEnreg(); journal('# Enregistrement des valeurs : arrêté'); }
   $('btnDirect').textContent = 'Démarrer'; $('btnDirect').setAttribute('aria-pressed', 'false');
+  rendreEnreg(); majCourbes(true);
+}
+
+// ----- courbes -----
+let rafCourbes = 0;
+function majCourbes(tout = false){
+  if (tout){ cancelAnimationFrame(rafCourbes); rafCourbes = 0; dessinerCourbes(); return; }
+  if (!rafCourbes) rafCourbes = requestAnimationFrame(() => { rafCourbes = 0; dessinerCourbes(); });
+}
+// l'enregistrement s'affiche quand il est en cours, ou quand les valeurs en direct sont arrêtées ; sinon les 2 dernières minutes
+const enregAffiche = () => S.enreg && (S.enreg.actif || !S.direct) ? S.enreg : null;
+function dessinerCourbes(){
+  const zone = $('courbes'), e = enregAffiche(), maintenant = Date.now();
+  const pids = [...S.suivis].filter(p => e ? e.cols.includes(p) : S.direct && S.pidsDirect?.includes(p));
+  for (const f of [...zone.children]) if (!pids.includes(+f.dataset.pid)) f.remove();
+  zone.hidden = !pids.length;
+  const t1 = e ? (e.actif ? maintenant : e.fin) : maintenant, t0 = e ? e.debut : maintenant - FENETRE;
+  for (const p of pids){
+    let fig = zone.querySelector(`figure[data-pid="${p}"]`);
+    if (!fig){
+      fig = document.createElement('figure'); fig.className = 'courbe'; fig.dataset.pid = p;
+      fig.innerHTML = '<figcaption><span class="nom"></span><span class="lecture"></span></figcaption><div class="trace"></div><div class="axe-t"><span></span><span></span></div>';
+      brancherCurseur(fig);
+    }
+    zone.append(fig); // dans l'ordre du choix
+    if (fig.dataset.lit) continue; // la personne lit un point : la courbe ne bouge pas sous son doigt
+    const info = PIDS[p], nm = e?.noms[p];
+    const pts = e ? e.points(p) : S.tours.filter(x => x.v[p] != null).map(x => [x.t, x.v[p]]);
+    const nom = nm?.[0] || info?.nom || 'Valeur', unite = nm?.[1] ?? info?.u ?? '', d = nm?.[2] ?? info?.d ?? 0;
+    fig.querySelector('.nom').textContent = nom;
+    fig.courbe = tracer(pts, { largeur: fig.clientWidth || 320, t0, t1, repere: info?.repere, d, nom, unite });
+    fig.courbe.meta = { unite, d, enr: !!e, t1 };
+    fig.querySelector('.trace').innerHTML = fig.courbe.html || '<p class="note attente">En attente des premières mesures…</p>';
+    lecture(fig, pts.at(-1));
+    const [a, b] = fig.querySelectorAll('.axe-t span');
+    a.textContent = e ? heureCourte(t0) : 'il y a 2 min';
+    b.textContent = e && !e.actif ? heureCourte(t1) : 'maintenant';
+  }
+}
+function lecture(fig, p, quand = ''){
+  const m = fig.courbe?.meta, el = fig.querySelector('.lecture');
+  if (!p || !m){ el.textContent = '–'; return; }
+  el.innerHTML = `<b>${esc(nfd(p[1], m.d))}</b>${m.unite ? ' ' + esc(m.unite) : ''}${quand ? `<span class="quand">${esc(quand)}</span>` : ''}`;
+}
+// le doigt (ou la souris) sur une courbe : trait vertical sur la mesure la plus proche, valeur et heure en haut
+function brancherCurseur(fig){
+  const zone = fig.querySelector('.trace');
+  let minuterie = 0;
+  const montrer = ev => {
+    const c = fig.courbe, svg = zone.querySelector('svg');
+    if (!c?.pts.length || !svg) return;
+    clearTimeout(minuterie);
+    const xp = ev.clientX - svg.getBoundingClientRect().left;
+    let pt = c.pts[0], ecart = Infinity;
+    for (const q of c.pts){ const d = Math.abs(c.x(q[0]) - xp); if (d < ecart){ ecart = d; pt = q; } }
+    const X = c.x(pt[0]).toFixed(1), Y = c.y(pt[1]).toFixed(1), ln = svg.querySelector('.curseur'), rond = svg.querySelector('.curseur-pt');
+    ln.setAttribute('x1', X); ln.setAttribute('x2', X); ln.removeAttribute('hidden');
+    rond.setAttribute('cx', X); rond.setAttribute('cy', Y); rond.removeAttribute('hidden');
+    fig.dataset.lit = '1';
+    lecture(fig, pt, c.meta.enr ? new Date(pt[0]).toLocaleTimeString('fr-FR') : `il y a ${Math.max(0, Math.round((c.meta.t1 - pt[0]) / 1000))} s`);
+  };
+  const lacher = (delai = 0) => { clearTimeout(minuterie); minuterie = setTimeout(() => { delete fig.dataset.lit; majCourbes(true); }, delai); };
+  zone.addEventListener('pointerdown', montrer);
+  zone.addEventListener('pointermove', ev => { if (ev.pointerType === 'mouse' || fig.dataset.lit) montrer(ev); });
+  zone.addEventListener('pointerup', ev => lacher(ev.pointerType === 'mouse' ? 0 : 1500));
+  zone.addEventListener('pointercancel', () => lacher());
+  zone.addEventListener('pointerleave', ev => { if (ev.pointerType === 'mouse') lacher(); });
+}
+addEventListener('resize', () => { if (!$('courbes').hidden) majCourbes(); });
+
+// ----- enregistrement -----
+let memoirePleine = false;
+function sauverEnreg(){
+  try {
+    if (S.enreg) localStorage.setItem(CLE_ENREG, JSON.stringify(S.enreg.versObjet())); else localStorage.removeItem(CLE_ENREG);
+    memoirePleine = false;
+  } catch {
+    if (!memoirePleine) toast('Mémoire du téléphone pleine : l\'enregistrement est gardé tant que Voyant reste ouvert. Partage-le avant de fermer.', true);
+    memoirePleine = true;
+  }
+}
+addEventListener('pagehide', () => { if (S.enreg?.actif) sauverEnreg(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden && S.enreg?.actif) sauverEnreg(); });
+
+function rendreEnreg(){
+  const z = $('enreg'), e = S.enreg;
+  z.hidden = !S.direct && !e;
+  if (z.hidden){ z.innerHTML = ''; return; }
+  if (e?.actif) z.innerHTML = `<div class="enreg-ligne"><span class="rec" aria-hidden="true"></span><span id="enregStatut" class="enreg-statut" role="status"></span>
+      <button class="bouton petit" type="button" data-e="arreter">Arrêter</button></div>
+    <p class="note">Laisse l'écran allumé et Voyant au premier plan : le téléphone n'enregistre pas en arrière-plan.</p>`;
+  else if (e) z.innerHTML = `<div class="enreg-ligne"><span id="enregStatut" class="enreg-statut"></span></div>
+    <div class="boutons${S.direct && e.voiture === S.voitureId ? '' : ' une'}"><button class="bouton principal" type="button" data-e="partager"><svg><use href="#i-partage"/></svg>Partager le fichier</button>
+      ${S.direct && e.voiture === S.voitureId ? '<button class="bouton" type="button" data-e="reprendre"><span class="rec" aria-hidden="true"></span>Reprendre</button>' : ''}</div>
+    <button class="lien" type="button" data-e="effacer">Effacer l'enregistrement</button>`;
+  else z.innerHTML = `<button class="bouton large" type="button" data-e="demarrer"><span class="rec" aria-hidden="true"></span>Enregistrer</button>
+    <p class="note">Pour attraper une panne qui arrive en roulant : chaque mesure est gardée, puis partagée en fichier pour Excel ou Numbers.</p>`;
+  rendreEnregStatut();
+}
+function rendreEnregStatut(){
+  const el = $('enregStatut'), e = S.enreg;
+  if (!el || !e) return;
+  el.innerHTML = e.actif ? `<b>Enregistrement en cours</b>${esc(dureeS(e.duree / 1000))} · ${esc(nf(e.nb))} mesures`
+    : `<b>Enregistrement du ${esc(dateCourte(e.debut))}</b>${esc(dureeS(e.duree / 1000))} · ${esc(nf(e.nb))} mesures${e.marque ? ' · ' + esc(e.marque) : ''}`;
+}
+async function actionEnreg(a){
+  const e = S.enreg;
+  if (a === 'demarrer'){
+    if (!S.direct) await basculerDirect();
+    if (!S.direct) return;
+    S.enreg = new Enregistrement({ voiture: S.voitureId, marque: S.infos?.marque || '', vin: S.infos?.vin || '' });
+    journal('# Enregistrement des valeurs : début');
+    sauverEnreg();
+  }
+  if (a === 'arreter' && e?.actif){ e.arreter(); sauverEnreg(); journal('# Enregistrement des valeurs : arrêté'); }
+  if (a === 'reprendre' && e && S.direct){ e.reprendre(); journal('# Enregistrement des valeurs : repris'); }
+  if (a === 'partager' && e){
+    const nom = `voyant-valeurs-${new Date(e.debut - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace(/[T:]/g, '-')}.csv`;
+    await partagerFichier(e.csv(), nom, 'Valeurs Voyant', 'text/csv');
+    return;
+  }
+  if (a === 'effacer' && e){
+    const ok = await feuille({ titre: 'Effacer l\'enregistrement ?', corps: `<p>${esc(nf(e.nb))} mesures sur ${esc(dureeS(e.duree / 1000))} seront effacées de ce téléphone. Partage d'abord le fichier si tu veux le garder.</p>`,
+      boutons: [{ texte: 'Annuler', valeur: false }, { texte: 'Effacer', valeur: true, classe: 'danger' }] });
+    if (!ok) return;
+    S.enreg = null; sauverEnreg();
+  }
+  rendreEnreg(); majCourbes(true);
 }
 
 // ---------- options ----------
@@ -1051,6 +1257,71 @@ async function toutRemettre(){
   else toast(`${diff.length - n} réglage(s) non remis : ${erreur}`, true);
 }
 
+// ---------- contrôle avant achat d'occasion ----------
+async function controleAchat(){
+  if (S.occupe || !S.v) return;
+  const ok = await feuille({ titre: 'Contrôle avant achat',
+    corps: `<p>Voyant cherche ce qui trahit un problème caché : défauts effacés juste avant la visite, panne pas réparée, pièce venue d'une autre voiture, kilométrage qui ne colle pas.</p>
+      <label class="champ">Kilométrage affiché au tableau de bord<input id="kmAffiche" type="text" inputmode="numeric" autocomplete="off" placeholder="par exemple 87 400"></label>
+      <p class="note">Facultatif, mais c'est ce chiffre que Voyant compare à ce que la voiture a mémorisé. Lecture seule, 1 à 2 minutes, contact mis.</p>`,
+    boutons: [{ texte: 'Annuler', valeur: false }, { texte: 'Contrôler', valeur: true, classe: 'principal' }] });
+  if (!ok) return;
+  lancer({ km: lireKm($('kmAffiche')?.value) });
+}
+
+// ---------- chercher un code, sans voiture ----------
+const lienRecherche = (code, marque) => 'https://www.google.com/search?q=' + encodeURIComponent([code, marque, 'défaut'].filter(Boolean).join(' '));
+function remplirMarquesCode(choix){
+  const sel = $('codeMarque'), garde = choix ?? sel.value;
+  const liste = [...new Set([...MARQUES.filter(m => m !== 'Autre'), ...(garde ? [garde] : [])])].sort((a, b) => a.localeCompare(b, 'fr'));
+  sel.innerHTML = '<option value="">Toutes les marques</option>' + liste.map(m => `<option${m === garde ? ' selected' : ''}>${esc(m)}</option>`).join('');
+}
+// marque proposée : celle de la voiture connectée, sinon la dernière vue au garage
+const marqueParDefaut = () => S.infos?.marque || voitures().filter(x => !x.demo).sort((a, b) => (b.vu || 0) - (a.vu || 0))[0]?.marque || '';
+function ficheHtml(f, { panne = '', sansLettre = false, marque = '' } = {}){
+  const g = GRAVITES[f.gravite] || GRAVITES[2];
+  return `<article class="code ouvert ${f.connu ? g.classe : 'g0'} seule">
+    <div class="tete"><span class="haut"><span class="num">${esc(f.code)}</span><span class="etiq grav">${f.connu ? esc(g.nom) : 'Sans fiche en français'}</span>${f.marque ? `<span class="etiq">${esc(marque)}</span>` : ''}</span>
+      <span class="titre">${esc(f.titre)}${panne ? ` <span class="type">· ${esc(panne)}</span>` : ''}</span></div>
+    <div class="detail">
+      ${sansLettre ? '<p class="note">Code tapé sans sa lettre : c\'est en général un code moteur (P). Pour l\'ABS ou l\'ESP (C), la carrosserie (B) ou le réseau (U), tape aussi la lettre.</p>' : ''}
+      <p>${esc(f.explication)}</p>
+      ${f.en && f.connu ? `<p class="en">Norme : ${esc(f.en)}</p>` : ''}
+      ${f.causes.length ? `<div><h3>Causes probables</h3><ul>${f.causes.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+      <div class="conseil"><h3>Que faire</h3><p>${esc(f.conseil)}</p></div>
+      <p class="note">${esc(f.domaine)}</p>
+      <a class="bouton discret" href="${esc(lienRecherche(f.code, marque))}" target="_blank" rel="noopener noreferrer"><svg><use href="#i-loupe"/></svg>Chercher ${esc(f.code)} sur internet</a>
+    </div></article>`;
+}
+function infoCodeHtml(code, titre, texte, marque){
+  return `<article class="code ouvert g0 seule"><div class="tete"><span class="haut"><span class="num">${esc(code)}</span></span><span class="titre">${esc(titre)}</span></div>
+    <div class="detail"><p>${esc(texte)}</p>
+      <a class="bouton discret" href="${esc(lienRecherche(code, marque))}" target="_blank" rel="noopener noreferrer"><svg><use href="#i-loupe"/></svg>Chercher ${esc(code)} sur internet</a></div></article>`;
+}
+async function chercherCode(){
+  const champ = $('champCode'), q = analyserRecherche(champ.value), marque = $('codeMarque').value, out = $('codeResultat');
+  if (q.sorte === 'vide'){ out.innerHTML = ''; return; }
+  if (q.sorte === 'court'){ out.innerHTML = '<p class="note">Tape un code complet (P0420) ou un mot d\'au moins 3 lettres.</p>'; return; }
+  if (q.sorte === 'code'){
+    const f = await fiche(q.code, marque);
+    const panne = q.panne == null ? '' : typePanne(q.panne) || `type de panne ${q.panne.toString(16).toUpperCase().padStart(2, '0')}`;
+    out.innerHTML = ficheHtml(f, { panne, sansLettre: q.sansLettre, marque });
+  } else if (q.sorte === 'df'){
+    out.innerHTML = infoCodeHtml(q.code, 'Code interne Renault',
+      'Les codes « DF » sont ceux des outils Renault (CLIP, DDT4all) : chaque calculateur a sa propre liste, qui n\'est pas publique. Le même numéro n\'a pas le même sens dans le moteur, l\'habitacle ou l\'ABS : note le calculateur concerné, et cherche le code avec le nom du calculateur et le modèle.', marque || 'Renault');
+  } else if (q.sorte === 'hexa'){
+    out.innerHTML = infoCodeHtml(q.code, /^(bmw|mini)/i.test(marque) ? 'Code maison BMW' : 'Code en hexadécimal',
+      /^(bmw|mini)/i.test(marque) ? 'BMW et MINI notent leurs défauts en hexadécimal, sans équivalent P, C, B ou U : leur sens se lit avec l\'outil de la marque (ISTA). Une recherche du code avec le modèle donne souvent la réponse.'
+        : 'Un code à 6 caractères en hexadécimal est un code maison du constructeur (BMW et MINI surtout). Choisis la marque, ou cherche le code avec le modèle de la voiture.', marque);
+  } else {
+    const { liste, reste } = chercherFiches(q.mots);
+    out.innerHTML = liste.length
+      ? `<ul class="resultats">${liste.map(x => `<li><button type="button" class="${GRAVITES[x.g]?.classe || ''}" data-code="${x.code}"><span class="num">${x.code}</span><span>${esc(x.titre)}</span><svg><use href="#i-chevron"/></svg></button></li>`).join('')}</ul>
+        ${reste ? `<p class="note">Et ${reste} autre${reste > 1 ? 's' : ''} : précise ta recherche.</p>` : ''}`
+      : `<p class="note">Aucune fiche ne parle de « ${esc(champ.value.trim())} ». Essaie un autre mot, ou tape le code complet.</p>`;
+  }
+}
+
 // ---------- essai complet ----------
 // Toutes les lectures enchaînées (moteur, calculateurs, valeurs constructeur, boîtier habitacle, compteur, options), sans rien modifier,
 // puis un rapport à partager avec le journal de l'essai.
@@ -1136,12 +1407,30 @@ const valise = monterValise({
 // ---------- événements ----------
 $('btnConnecter').addEventListener('click', () => connecter(false));
 $('btnDemo').addEventListener('click', () => connecter(true));
-$('btnLancer').addEventListener('click', lancer);
+$('btnLancer').addEventListener('click', () => lancer());
+$('btnOccasion').addEventListener('click', controleAchat);
 $('btnEssai').addEventListener('click', essai);
 $('essaiArret').addEventListener('click', () => { if (S.essai){ S.essai.arret = true; $('essaiArret').disabled = true; toast('L\'essai s\'arrête après l\'étape en cours.'); } });
 $('essaiPartager').addEventListener('click', partagerEssai);
 $('essaiFermer').addEventListener('click', () => { S.essai = null; $('essai').hidden = true; afficherDiag(); });
 $('btnDirect').addEventListener('click', basculerDirect);
+$('valeurs').addEventListener('click', e => {
+  const b = e.target.closest('button[data-pid]'); if (!b) return;
+  const p = +b.dataset.pid;
+  if (S.suivis.has(p)) S.suivis.delete(p);
+  else { S.suivis.add(p); if (S.suivis.size > 3) S.suivis.delete(S.suivis.values().next().value); }
+  localStorage.setItem('voyant:suivis', JSON.stringify([...S.suivis]));
+  for (const x of $('valeurs').querySelectorAll('button[data-pid]')) x.setAttribute('aria-pressed', S.suivis.has(+x.dataset.pid));
+  majCourbes(true);
+});
+$('enreg').addEventListener('click', e => { const b = e.target.closest('[data-e]'); if (b) actionEnreg(b.dataset.e); });
+$('formCode').addEventListener('submit', e => { e.preventDefault(); $('champCode').blur(); chercherCode(); });
+$('codeMarque').addEventListener('change', () => { if ($('champCode').value.trim()) chercherCode(); });
+$('codeResultat').addEventListener('click', e => {
+  const b = e.target.closest('button[data-code]'); if (!b) return;
+  $('champCode').value = b.dataset.code; chercherCode();
+  $('chercher').scrollIntoView({ block: 'start', behavior: 'smooth' });
+});
 $('btnBatterie').addEventListener('click', testBatterie);
 $('btnLireOptions').addEventListener('click', lireOptions);
 $('etat').addEventListener('click', infosBoitier);
@@ -1162,7 +1451,7 @@ $('rapport').addEventListener('click', e => {
   if (a === 'partager') partager();
   if (a === 'pdf') window.print();
   if (a === 'effacer') effacer();
-  if (a === 'relancer') lancer();
+  if (a === 'relancer') lancer(S.rapport?.occasion ? { km: S.rapport.occasion.kmAffiche } : null);
   if (a === 'rates-direct') basculerRates();
 });
 
@@ -1198,6 +1487,7 @@ if (!navigator.bluetooth){
     : 'Ce navigateur ne sait pas parler aux boîtiers Bluetooth : ouvre cette page dans Chrome ou Edge.';
 }
 ecrireJ(`==== Voyant ouvert le ${dateLongue(Date.now())} (${VERSION})`);
-afficherDiag();
+remplirMarquesCode(marqueParDefaut());
+afficherDiag(); rendreEnreg(); majCourbes(true);
 proposerBoitier();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
