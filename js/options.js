@@ -43,7 +43,26 @@ export const SS_VERSIONS = {
   upc: ['36/414/B111', '36/414/C140', '36/414/C150', '36/414/D480', '36/414/D490', '36/414/D491', '40/414/C500', '40/414/C550', '50/414/C140', '50/414/C150', '50/414/C160',
     '54/414/C150', '54/414/C170', '54/414/C180', '54/414/C190', '54/414/C201', '54/414/C600', '54/414/C610', '54/414/C620', '54/414/C630', '58/414/C700', '62/414/C201'],
   emm: ['8/414/0010', '8/414/0130', '8/414/C131', '8/414/C132', '8/414/C140', '8/414/C150', '8/414/C151', '8/414/C152', '8/414/C153'],
+  // calculateurs moteur Renault (Bosch EDC17C84, Continental EMS312X, EMS3140, SID310…) : réglage 29F5 bit 0x01 « Permanent inhibition of
+  // Stop and Start function with After sales tool » (196 fichiers de la base). Sur une Renault / Dacia, tous l'ont : la liste ne sert que pour
+  // les autres marques à moteur Renault (Nissan, Mercedes, Smart…), où un moteur absent de la liste n'est jamais touché.
+  moteur: ['1/B/170B', '1/B/7A00', '1/C/00FE', '1/C/0602', '1/C/0B01', '10/B/7A00', '10/B/7C00', '100/C/0901', '100/C/0902', '100/C/0904', '100/C/0C00',
+    '100/C/0C01', '100/COP/0904', '101/C/0901', '101/C/0902', '101/C/0904', '101/C/0C00', '102/C/0901', '102/C/0902', '102/C/0904', '102/C/0C00', '103/C/0902',
+    '104/C/0C00', '104/C/0C01', '105/C/0901', '105/C/0902', '11/B/7C00', '12/B/7A00', '121/C/0902', '129/B/170B', '129/C/00FE', '129/C/0602', '129/C/0610',
+    '13/B/7C00', '131/B/170B', '131/C/00FE', '134/B/7A00', '134/C/0902', '14/B/7A00', '140/B/7A00', '142/B/7A00', '142/B/7C00', '15/B/7C00', '161/B/170B',
+    '161/C/00FE', '161/C/0602', '163/B/170B', '163/C/00FE', '169/C/00FE', '17/B/170B', '177/B/170B', '177/C/0610', '188/B/7A00', '193/B/170B', '193/C/00FE',
+    '193/C/0602', '193/C/0B00', '193/C/0B01', '2/B/7A00', '203/C/00FE', '203/C/0602', '224/C/0603', '24/B/7C00', '255/C/0C01', '26/B/7C00', '29/B/7C00',
+    '3/B/170B', '3/B/170C', '3/C/00FE', '31/C/0900', '32/C/0C00', '33/B/170B', '33/C/00FE', '33/C/0901', '35/C/00FE', '4/B/170C', '4/B/7A00', '4/B/7C00',
+    '44/B/7A00', '49/B/170B', '56/B/7C00', '58/B/7C00', '60/B/7A00', '61/B/7C00', '65/B/170B', '65/B/170C', '65/C/00FE', '67/B/170B', '67/C/0901', '67/C/0902',
+    '67/C/0904', '68/001/00DC', '68/001/00DE', '68/C/0900', '68/C/0901', '68/C/0902', '68/C/0C00', '69/C/0901', '69/C/0C00', '7/B/7C00', '70/001/00DC',
+    '70/001/00DE', '70/C/0C00', '71/001/00DC', '72/001/00DC', '72/001/00DE', '72/C/0C00', '73/B/170B', '76/001/00DE', '76/B/7A00', '78/B/7A00', '78/B/7C00',
+    '8/B/7C00', '80/B/170C', '81/B/170C', '82/B/170C', '83/C/0901', '83/C/0902', '83/C/0904', '83/C/0C00', '83/C/0C01', '84/001/00DC', '84/001/00DE',
+    '84/C/0900', '84/C/0901', '84/C/0902', '84/C/0904', '84/C/0C00', '85/C/0901', '85/C/0902', '85/C/0C00', '86/001/00DC', '86/C/0901', '86/C/0902',
+    '86/C/0904', '86/C/0C00', '86/C/0C01', '87/001/00DC', '88/001/00DC', '88/C/0C00', '9/B/170B', '99/C/0901', '99/C/0902', '99/C/0904', '99/C/0C00',
+    '99/C/0C01'],
 };
+// fournisseur : B = Bosch, C = Continental (nom long lu en 22 F18A), sinon le code à 3 chiffres de 21 80
+const SS_FOURNISSEURS = { B: 'Robert Bosch GmbH', C: 'CONTINENTAL_ENGINE_SYSTEM' };
 const asc2 = a => Array.from(a, c => c >= 0x20 && c < 0x7F ? String.fromCharCode(c) : ' ').join('').trim();
 // version d'un boîtier : 21 80 (Renault), sinon 22 F1A0 / F18A / F194 (UDS), comme DDT4All
 async function versionBoitier(c){
@@ -56,7 +75,7 @@ async function versionBoitier(c){
 }
 const versionConnue = (liste, id) => !!id && SS_VERSIONS[liste].some(e => {
   const [d, s, l] = e.split('/');
-  return +d === id.diag && id.fournisseur.startsWith(s) && id.logiciel.startsWith(l);
+  return +d === id.diag && id.fournisseur.startsWith(SS_FOURNISSEURS[s] || s) && id.logiciel.startsWith(l);
 });
 const servitude = (liste, nom) => ({
   nom, tx: '74D', rx: '76D', sessions: ['10C0'],
@@ -93,6 +112,8 @@ const CALCULATEURS = {
     nom: 'Calculateur moteur', tx: '7E0', rx: '7E8', sessions: ['1003', '10C0'],
     async reconnaitre(){ return { ok: true, verifie: true, texte: 'Calculateur moteur' }; }, // le réglage n'existe que si sa lecture répond
   },
+  // moteur Renault dans une autre marque : sa version doit être dans la liste
+  moteurListe: { ...servitude('moteur', 'Calculateur moteur'), tx: '7E0', rx: '7E8', sessions: ['1003', '10C0'] },
   usm: servitude('usm', 'Boîtier de servitude (USM)'),
   upc: servitude('upc', 'Boîtier de servitude (UPC)'),
   emm: servitude('emm', 'Boîtier d\'énergie (EMM)'),
@@ -146,7 +167,35 @@ export const MARQUES_OPTIONS = [
     modeles: 'Clio 4 (dont RS), Captur 1, Twingo 3, Dacia de 2012 à 2020, et le Stop & Start des Kadjar, Mégane 3 et 4, Scénic 3 et 4, Talisman, Espace 5, Koleos 2, Laguna 3, Kangoo 2 et Master 3',
     options: OPTIONS_RENAULT },
 ];
+// autres marques à moteur ou boîtier Renault : seulement le Stop & Start, et chaque calculateur doit être dans la liste de la base Renault
+const SS_RENAULT = OPTIONS_RENAULT.filter(o => /^ss-(moteur|usm|upc|emm)$/.test(o.id)).map(o => o.calc === 'moteur' ? { ...o, calc: 'moteurListe' } : o);
+MARQUES_OPTIONS.push({ id: 'pieces-renault', nom: 'Nissan, Infiniti, Mercedes, Smart, Lada (pièces Renault)',
+  marques: ['Nissan', 'Infiniti', 'Mercedes-Benz', 'Smart', 'Lada'],
+  modeles: 'le Stop & Start des modèles à moteur Renault (dCi, DIG-T 1.2 et 1.3 : Qashqai, Juke, Micra, X-Trail ; Citan, Classe A 180 d, Smart 453…) et du Qashqai J11 (boîtier de servitude)',
+  options: SS_RENAULT });
 export const optionsPour = marque => MARQUES_OPTIONS.find(m => m.marques.includes(marque)) || null;
+
+// Stop & Start des autres marques : méthodes rapportées par les propriétaires, avec d'autres outils (recherche d'OBD iCar Pro du 2026-12-10).
+// Voyant n'envoie rien pour elles : il n'a pas les définitions vérifiées de ces calculateurs.
+export const SS_AUTRES = [
+  [/^(Volkswagen|Audi|Škoda|Skoda|Seat|Cupra)$/i, 'Volkswagen, Audi, Škoda, Seat, Cupra',
+    'Avec OBDeleven ou VCDS : module 19 (passerelle), codage long, option Start/Stop → « non installé ». Marche surtout jusqu\'à 2019 environ ; sur les plus récentes (Golf 8…), Volkswagen l\'a bloqué.'],
+  [/^(Peugeot|Citroën|Citroen|DS|Opel|Vauxhall)$/i, 'Peugeot, Citroën, DS, Opel récentes',
+    'Avec Diagbox (garage ou PC) : télécodage du BSI, rubrique « Divers », « Estimation de charge batterie » → absent (ou « Stop & Start » → absent).'],
+  [/^Ford$/i, 'Ford', 'Avec FORScan (PC + câble) : module BdyCM, « Auto Start-Stop » → désactivé. Note l\'ancienne valeur avant.'],
+  [/^(BMW|Mini)$/i, 'BMW, Mini', 'Avec BimmerCode ou Carly : « MSA » → garder le dernier état du bouton.'],
+  [/^(Mercedes-Benz|Smart)$/i, 'Mercedes, Smart',
+    'Avec Carly : « ECO Start-Stop » → garder le dernier état. Les Citan, Classe A 180 d et Smart 453 à moteur Renault : Voyant sait le faire, touche « Lire les options ».'],
+  [/^(Jeep|Fiat|Alfa Romeo|Abarth|Lancia|Chrysler|Dodge|Ram)$/i, 'Jeep, Fiat, Alfa Romeo, Dodge',
+    'Avec AlfaOBD : boîtier BCM, « ESS » → désactivé. Depuis 2018, la prise OBD est protégée : il faut un câble de contournement.'],
+  [/^(Nissan|Infiniti)$/i, 'Nissan, Infiniti', 'Moteurs Renault (dCi, DIG-T 1.2 / 1.3) : Voyant sait le faire, touche « Lire les options ». Les autres : bouton à chaque démarrage, ou module mémoire.'],
+  [/^(Chevrolet|Cadillac|GMC|Buick)$/i, 'Chevrolet, Cadillac, GMC', 'Boîtier OBD Carbyte (OBDLink), vendu pour ça.'],
+  [/^(Hyundai|Kia|Genesis)$/i, 'Hyundai, Kia', 'Pas de réglage fiable trouvé (fonction « ISG ») : bouton à chaque démarrage, ou module mémoire.'],
+  [/^(Toyota|Lexus|Mazda|Honda|Suzuki|Subaru|Mitsubishi|Volvo|MG|BYD|Tesla|Porsche|Jaguar|Land Rover)$/i, 'Toyota, Mazda, Honda, Suzuki, Volvo et les autres',
+    'Pas de réglage public fiable trouvé : bouton à chaque démarrage, ou module mémoire qui garde le dernier état du bouton.'],
+];
+// la méthode de la marque en premier
+export const ssAutresPour = marque => { const l = SS_AUTRES.slice(), i = l.findIndex(([re]) => re.test(marque || '')); if (i > 0) l.unshift(l.splice(i, 1)[0]); return { lignes: l, trouve: i >= 0 }; };
 
 // ---------- dialogue ----------
 export class Codage {

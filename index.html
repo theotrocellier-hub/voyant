@@ -75,12 +75,27 @@
         <p id="contactCoupe" class="avert-ligne" role="status" hidden></p>
         <button id="btnLancer" class="bouton principal large" type="button"><svg><use href="#i-diag"/></svg>Lancer le diagnostic</button>
         <p class="note">Lecture seule : rien n'est modifié dans la voiture.</p>
+        <button id="btnEssai" class="bouton discret large" type="button"><svg><use href="#i-valise"/></svg>Essai complet de Voyant</button>
       </div>
 
       <div id="progression" class="carte" hidden aria-live="polite">
         <h2>Diagnostic en cours…</h2>
         <canvas id="scan3d" class="scan3d" aria-hidden="true"></canvas>
         <ul id="progEtapes" class="prog"></ul>
+      </div>
+
+      <div id="essai" class="carte" hidden aria-live="polite">
+        <h2 id="essaiTitre">Essai complet</h2>
+        <ul id="essaiEtapes" class="prog"></ul>
+        <div id="essaiResultats" class="essai-res"></div>
+        <button id="essaiArret" class="bouton discret large" type="button" hidden>Arrêter l'essai</button>
+        <div id="essaiFin" hidden>
+          <p class="note">Envoie-moi ce rapport : il contient chaque lecture et le journal de l'essai.</p>
+          <div class="boutons">
+            <button id="essaiPartager" class="bouton principal" type="button"><svg><use href="#i-partage"/></svg>Partager le rapport</button>
+            <button id="essaiFermer" class="bouton" type="button">Fermer</button>
+          </div>
+        </div>
       </div>
 
       <div id="rapport" hidden></div>
@@ -120,6 +135,7 @@
       </div>
 
       <div id="optMarque" class="carte" hidden></div>
+      <div id="optSsAutres" hidden></div>
 
       <div id="optLire" class="carte" hidden>
         <div id="optVoiture" class="voiture"></div>
