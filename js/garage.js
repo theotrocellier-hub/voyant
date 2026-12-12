@@ -38,7 +38,10 @@ export function plaqueHtml(p, petite = false){
 export const plaqueDe = id => voitures().find(x => x.id === id)?.plaque || '';
 
 export function voitures(){ try { return JSON.parse(localStorage.getItem(CLE)) || []; } catch { return []; } }
-function sauver(l){ localStorage.setItem(CLE, JSON.stringify(l)); }
+function sauver(l){
+  try { localStorage.setItem(CLE, JSON.stringify(l)); }
+  catch { throw new Error('Mémoire du téléphone pleine : la modification n\'a pas été gardée. Efface l\'enregistrement des valeurs en direct ou d\'anciens diagnostics, puis réessaie.'); }
+}
 export const idVoiture = (infos, demo) => infos.vin || (infos.marque || 'voiture').toLowerCase() + (demo ? '-demo' : '');
 
 // à chaque connexion : ajoute la voiture ou met à jour son kilométrage
@@ -53,7 +56,7 @@ export function noterConnexion(infos, demo){
   if (infos.marque && !v.marque) v.marque = infos.marque;
   if (infos.km && (!v.km || infos.km >= v.km)){ v.km = Math.round(infos.km); v.kmDate = aujourdhui(); v.kmLu = true; }
   v.vu = Date.now();
-  sauver(l);
+  try { sauver(l); } catch {} // mémoire pleine : la connexion continue, la voiture n'est simplement pas notée
   return v;
 }
 
@@ -202,7 +205,8 @@ export function monterGarage({ feuille, toast, historique, iphone, imprimer, apr
     zone.innerHTML = parts.join('');
   }
 
-  const modifier = fn => { const l = voitures(), v = l.find(x => x.id === choisi); if (!v) return; fn(v, l); sauver(l); afficher(); apresChangement(); };
+  const garder = l => { try { sauver(l); return true; } catch (e){ toast(e.message, true); return false; } };
+  const modifier = fn => { const l = voitures(), v = l.find(x => x.id === choisi); if (!v) return; fn(v, l); if (!garder(l)) return; afficher(); apresChangement(); };
   const champPlaque = valeur => champ('gPlaque', 'Plaque d\'immatriculation (facultatif)', 'text', valeur, ' placeholder="AB-123-CD" maxlength="12" autocapitalize="characters" autocomplete="off" spellcheck="false" class="saisie-plaque"');
   const champ = (id, label, type, valeur, extra = '') => `<label class="champ"><span>${label}</span><input id="${id}" type="${type}" value="${esc(valeur ?? '')}"${extra}></label>`;
   const lire = id => document.getElementById(id)?.value.trim();
@@ -223,7 +227,7 @@ export function monterGarage({ feuille, toast, historique, iphone, imprimer, apr
       if (!ok || !nom) return;
       const l = voitures(), id = 'manuel-' + Date.now();
       l.push({ id, vin: '', marque: '', nom, plaque, demo: false, km: km > 0 ? km : null, kmDate: km > 0 ? aujourdhui() : null, entretien: {}, vu: Date.now() });
-      sauver(l); afficher(id); apresChangement();
+      if (!garder(l)) return; afficher(id); apresChangement();
     }
     if (!v) return;
     if (a === 'modifier'){
@@ -263,7 +267,7 @@ export function monterGarage({ feuille, toast, historique, iphone, imprimer, apr
     if (a === 'supprimer'){
       const ok = await feuille({ titre: `Retirer « ${v.nom} » ?`, corps: '<p>Son suivi d\'entretien sera effacé de ce téléphone. Les diagnostics restent dans l\'historique général.</p>',
         boutons: [{ texte: 'Annuler', valeur: false }, { texte: 'Retirer', valeur: true, classe: 'danger' }] });
-      if (ok){ sauver(voitures().filter(x => x.id !== v.id)); choisi = null; afficher(); apresChangement(); }
+      if (ok && garder(voitures().filter(x => x.id !== v.id))){ choisi = null; afficher(); apresChangement(); }
     }
     if (a === 'ech-ajouter' || a === 'ech-modifier'){
       const x = (v.echeances || []).find(e => e.id === b.dataset.e);

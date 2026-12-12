@@ -175,6 +175,14 @@ export function decouper(brut){
   }).filter(o => o.length);
 }
 
+// la question n'a pas eu de vraie réponse (délai dépassé, erreur du boîtier ou du réseau de la voiture, liaison coupée),
+// à distinguer de « NO DATA », que certaines voitures répondent quand elles n'ont aucun défaut
+export function lectureRatee(brut){
+  if (decouper(brut).length) return false;
+  const t = brut.replace(/\s+/g, '').toUpperCase();
+  return !t || !/^(SEARCHING\.*)?NODATA$/.test(t.replace(/BUSINIT:?\.*(OK)?/g, ''));
+}
+
 export function codeDtc(a, b){
   if (!a && !b) return null;
   return 'PCBU'[a >> 6] + ((a >> 4) & 3) + (a & 0xF).toString(16).toUpperCase() + hex2(b);
@@ -511,7 +519,8 @@ export class Voiture {
   // Plusieurs calculateurs peuvent répondre (moteur, boîte automatique, système hybride) : on fusionne.
   // Un test est « fait » seulement si tous les calculateurs qui le pratiquent l'ont fait.
   async etat(){
-    const ms = (await this.service01(0x01, 4000)).filter(m => m.length >= 6);
+    let ms = (await this.service01(0x01, 4000)).filter(m => m.length >= 6);
+    if (!ms.length && this.uds !== 'moteur') ms = (await this.service01(0x01, 6000)).filter(m => m.length >= 6); // 2e essai
     if (!ms.length) return null;
     const diesel = ms.some(m => m[3] & 0x08), tests = new Map();
     const noter = (nom, pret, continu = false) => {
@@ -552,9 +561,13 @@ export class Voiture {
   }
 
   // codes défaut : '03' mémorisés, '07' en attente, '0A' permanents
+  // null : pas de réponse exploitable, même au 2e essai (à ne pas confondre avec « aucun défaut »)
   async codes(service){
     const id = parseInt(service, 16) + 0x40, liste = new Set();
-    for (const m of decouper(await this.elm.envoyer(service, 6000))){
+    let brut = await this.elm.envoyer(service, 6000);
+    if (lectureRatee(brut)) brut = await this.elm.envoyer(service, 9000);
+    if (lectureRatee(brut)) return null;
+    for (const m of decouper(brut)){
       if (m[0] !== id) continue;
       const octets = this.can ? m.slice(2, 2 + 2 * m[1]) : m.slice(1); // en CAN, le 2e octet donne le nombre de codes
       for (let i = 0; i + 1 < octets.length; i += 2){ const c = codeDtc(octets[i], octets[i + 1]); if (c) liste.add(c); }
