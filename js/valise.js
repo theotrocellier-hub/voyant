@@ -524,6 +524,11 @@ export function monterValise({ etat, occuper, feuille, toast, fiche, journal }){
         <button class="bouton principal large" type="button" data-aller="diag">Aller au diagnostic</button></div>`;
       return;
     }
+    if (S.v.j1939){
+      zone.innerHTML = `<div class="carte"><p>Poids lourd (norme J1939) : la valise est faite pour les voitures. Les défauts de chaque calculateur du véhicule sont lus par le diagnostic, en lecture seule.</p>
+        <button class="bouton principal large" type="button" data-aller="diag">Aller au diagnostic</button></div>`;
+      return;
+    }
     if (!ui.liste){ zone.innerHTML = '<div class="carte"><p class="note">Chargement de la base constructeur…</p></div>'; preparer().then(afficher).catch(e => { zone.innerHTML = `<div class="carte"><p class="message erreur">${esc(e.message)}</p></div>`; }); return; }
     if (ui.choisi) return afficherCalc();
     const m = ui.modele;

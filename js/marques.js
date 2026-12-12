@@ -53,7 +53,10 @@ const WMI = {
   '8AP': 'Fiat', '8AF': 'Ford', '8AG': 'Chevrolet', '8AJ': 'Toyota', '8AD': 'Peugeot', '8AC': 'Mercedes-Benz', '8A1': 'Renault', '8AW': 'Volkswagen',
   '93H': 'Honda', '93Y': 'Renault', '93U': 'Audi', '93W': 'Fiat', '93R': 'Toyota', '935': 'Citroën', '936': 'Peugeot', '9BD': 'Fiat', '9BF': 'Ford',
   '9BG': 'Chevrolet', '9BW': 'Volkswagen', '9BR': 'Toyota', '9BM': 'Mercedes-Benz', '9BH': 'Hyundai', '9C2': 'Honda', '9FB': 'Renault', '9GA': 'Chevrolet',
-  '94D': 'Nissan', '988': 'Jeep', };
+  '94D': 'Nissan', '988': 'Jeep',
+  // ajouts 2026 : nouvelles marques (Chine, électriques), usines récentes (source : tableau WMI de Wikibooks)
+  VYS: 'Renault', VS5: 'Renault', VS8: 'Peugeot', VYF: 'Fiat', VXF: 'Fiat', VYC: 'Lancia', VYE: 'Jeep', VXE: 'Opel', ZAS: 'Alfa Romeo', ZAA: 'Alfa Romeo', ZFB: 'Fiat', ZN6: 'Maserati', ZSG: 'Ferrari', ZAC: 'Jeep', ZS1: 'Leapmotor', WMZ: 'Mini', WB5: 'BMW i', WU1: 'Audi', W1A: 'Smart', WEL: 'e.GO', SJA: 'Bentley', SLA: 'Rolls-Royce', SD7: 'Aston Martin', SC6: 'Ineos', SDP: 'MG', SJK: 'Infiniti', SKA: 'Vauxhall', SCR: 'LEVC', TMC: 'Hyundai', TCC: 'Smart', VCF: 'Fisker', YSR: 'Polestar', YH4: 'Fisker', XW8: 'Volkswagen', XW7: 'Toyota', X9L: 'Lada', Y9Z: 'Lada', Y4K: 'Geely', VJR: 'Ligier', VH8: 'Microcar', XP7: 'Tesla', LFZ: 'Leapmotor', L1N: 'XPeng', HJN: 'NIO', HLX: 'Li Auto', LW4: 'Li Auto', HXM: 'Xiaomi', HES: 'Smart', HAC: 'GAC', LNA: 'GAC', LM8: 'Seres', LS6: 'Changan', LS4: 'Changan', LDP: 'Dongfeng', LGJ: 'Dongfeng', LPE: 'BYD', LNN: 'Chery', LUR: 'Chery', LVT: 'Chery', LVU: 'Chery', HJR: 'Jetour', LVX: 'Aiways', LUZ: 'Neta', LFP: 'Hongqi', LFB: 'Hongqi', LSH: 'Maxus', LSF: 'Maxus', LSK: 'Maxus', LK6: 'Wuling', LPA: 'DS', LHM: 'Renault', LVY: 'Volvo', LTP: 'NEVS', LLV: 'Livan', LME: 'Skyworth', LND: 'JMEV', LDN: 'Soueast', LVP: 'DFSK', LVZ: 'DFSK', LH1: 'Haima', LJ8: 'Zotye', KMU: 'Genesis', KPB: 'SsangYong', KL7: 'Chevrolet', KL8: 'Chevrolet', JM3: 'Mazda', JM4: 'Mazda', JM6: 'Mazda', JM7: 'Mazda', JTL: 'Toyota', JTP: 'Toyota', JTG: 'Toyota', JT6: 'Lexus', JT8: 'Lexus', JD1: 'Daihatsu', JD2: 'Daihatsu', JE4: 'Mitsubishi', JMF: 'Mitsubishi', JMP: 'Mitsubishi', JMR: 'Mitsubishi', JST: 'Suzuki', JN3: 'Nissan', '50E': 'Lucid', '7UU': 'Lucid', '7FC': 'Rivian', '7G2': 'Tesla', SFZ: 'Tesla', '7JD': 'Volvo', '7JR': 'Volvo', '7SY': 'Polestar', '7YA': 'Hyundai', '5LM': 'Lincoln', '5UM': 'BMW M', '5N3': 'Infiniti', '5FR': 'Acura', '5KB': 'Honda', '5GA': 'Buick', '7SV': 'Toyota', '7MU': 'Toyota', '50G': 'Karma', '7WA': 'Scout', '98M': 'BMW', '99A': 'Audi', '99J': 'Jaguar Land Rover', '99L': 'BYD', '95P': 'Hyundai', '98R': 'Chery', '8AK': 'Suzuki', '8AN': 'Nissan', '8BC': 'Citroën', '8G1': 'Renault', '8GD': 'Peugeot', '8GG': 'Chevrolet', '9FC': 'Mazda', '93C': 'Chevrolet', '8C3': 'Honda',
+};
 // codes à 2 caractères (constructeurs qui utilisent beaucoup de 3e caractères différents)
 const WMI2 = { WD: 'Mercedes-Benz', W1: 'Mercedes-Benz', WV: 'Volkswagen', VF: 'Constructeur français', JT: 'Toyota', JN: 'Nissan', JH: 'Honda',
   KM: 'Hyundai', KN: 'Kia', SA: 'Constructeur britannique', ZF: 'Fiat', YV: 'Volvo', TM: 'Škoda', '1G': 'General Motors', '1F': 'Ford',
@@ -65,13 +68,14 @@ function pays(v){
   if ('12345'.includes(a)) return a === '2' ? 'Canada' : a === '3' ? 'Mexique' : 'États-Unis';
   if (a === '6') return 'Australie'; if (a === '7') return 'Nouvelle-Zélande / États-Unis';
   if (a === '8') return 'Amérique du Sud'; if (a === '9') return 'Brésil / Amérique du Sud';
+  if (a === 'H') return 'Chine'; // nouvelle plage chinoise (Xiaomi, Li Auto, NIO…)
   if (a === 'J') return 'Japon'; if (a === 'K') return 'Corée du Sud'; if (a === 'L') return 'Chine';
   if (a === 'M') return 'Inde / Asie du Sud-Est'; if (a === 'N') return b <= 'E' ? 'Iran / Pakistan' : 'Turquie';
   if (a === 'A') return 'Afrique'; if (a === 'S') return b <= 'M' ? 'Royaume-Uni' : b <= 'T' ? 'Allemagne' : 'Pologne';
   if (a === 'T') return b <= 'H' ? 'Suisse' : b <= 'P' ? 'Tchéquie' : b <= 'V' ? 'Hongrie' : 'Portugal';
   if (a === 'U') return b === '5' || b === '6' ? 'Slovaquie' : 'Roumanie';
-  if (a === 'V') return b <= 'E' ? 'Autriche' : b <= 'R' ? 'France' : b <= 'W' ? 'Espagne' : 'Serbie / Croatie';
-  if (a === 'W') return 'Allemagne'; if (a === 'X') return 'Russie / Pays-Bas'; if (a === 'Y') return b <= 'E' ? 'Belgique' : b <= 'K' ? 'Finlande' : 'Suède';
+  if (a === 'V') return b <= 'E' ? 'Autriche' : b <= 'R' ? 'France' : b <= 'W' ? 'Espagne' : 'XYZ012'.includes(b) ? 'France' : 'Croatie / Estonie';
+  if (a === 'W') return 'Allemagne'; if (a === 'X') return b >= 'L' && b <= 'R' ? 'Pays-Bas' : b >= 'S' || b <= '9' ? 'Russie / Asie centrale' : b <= 'E' ? 'Bulgarie' : 'Grèce'; if (a === 'Y') return b <= 'E' ? 'Belgique' : b <= 'K' ? 'Finlande' : 'Suède';
   if (a === 'Z') return 'Italie';
   return '';
 }
@@ -79,10 +83,11 @@ function pays(v){
 export function lireVin(vin){
   const v = (vin || '').toUpperCase();
   if (!/^[A-HJ-NPR-Z0-9]{17}$/.test(v)) return { marque: '', pays: '' };
-  return { marque: WMI[v.slice(0, 3)] || WMI2[v.slice(0, 2)] || '', pays: pays(v) };
+  const usine = { XP7: 'Allemagne' }[v.slice(0, 3)]; // Tesla, usine de Berlin
+  return { marque: WMI[v.slice(0, 3)] || WMI2[v.slice(0, 2)] || '', pays: usine || pays(v) };
 }
 
 // marques proposées quand le VIN n'est pas lisible (vieilles voitures, certains modèles)
-export const MARQUES = ['Alfa Romeo', 'Audi', 'BMW', 'BYD', 'Chevrolet', 'Citroën', 'Cupra', 'Dacia', 'DS', 'Fiat', 'Ford', 'Honda', 'Hyundai',
-  'Jaguar', 'Jeep', 'Kia', 'Land Rover', 'Lexus', 'Mazda', 'Mercedes-Benz', 'MG', 'Mini', 'Mitsubishi', 'Nissan', 'Opel', 'Peugeot', 'Porsche',
-  'Renault', 'Seat', 'Škoda', 'Smart', 'Subaru', 'Suzuki', 'Tesla', 'Toyota', 'Volkswagen', 'Volvo', 'Autre'];
+export const MARQUES = ['Alfa Romeo', 'Alpine', 'Audi', 'BMW', 'BYD', 'Chevrolet', 'Citroën', 'Cupra', 'Dacia', 'DS', 'Fiat', 'Ford', 'Genesis', 'Honda', 'Hyundai',
+  'Infiniti', 'Isuzu', 'Jaguar', 'Jeep', 'Kia', 'Lada', 'Lancia', 'Land Rover', 'Leapmotor', 'Lexus', 'Maserati', 'Mazda', 'Mercedes-Benz', 'MG', 'Mini', 'Mitsubishi',
+  'Nissan', 'Opel', 'Peugeot', 'Polestar', 'Porsche', 'Renault', 'Seat', 'Škoda', 'Smart', 'SsangYong', 'Subaru', 'Suzuki', 'Tesla', 'Toyota', 'Volkswagen', 'Volvo', 'Autre'];

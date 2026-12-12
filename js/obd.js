@@ -4,6 +4,8 @@
 // Tous les protocoles OBD (CAN 11/29 bits, KWP, ISO 9141, J1850) passent par la détection automatique du boîtier.
 // Voitures récentes « OBD sur UDS » (SAE J1979-2) : mêmes valeurs demandées par 22 F4xx, défauts lus en UDS (19 02).
 
+import { lireJ1939, decoderDm, COMPTEURS } from './j1939.js';
+
 export const pause = ms => new Promise(r => setTimeout(r, ms));
 const hex2 = n => n.toString(16).toUpperCase().padStart(2, '0');
 
@@ -306,16 +308,21 @@ export class Voiture {
         msgs = repond0100(rep);
       }
     }
+    let j1939Essaye = false;
     if (!msgs.length){
       if (await this.essayerUds(etape)) return;
+      const volts = await this.tension() || 0;
+      // circuit 24 V (camion, car, engin) : la norme poids lourds J1939 d'abord
+      if (volts >= 18){ j1939Essaye = true; if (await this.essayerJ1939(etape)) return; }
       // moteur qui tourne (plus de 13 V) : la voiture doit répondre, la recherche approfondie part toute seule
-      if (profond || (await this.tension() || 0) >= 13) msgs = await this.rechercheProfonde(etape) || [];
+      if (profond || volts >= 13) msgs = await this.rechercheProfonde(etape) || [];
     }
     if (!msgs.length){
       const bus = await this.reseauSansContact(etape);
       if (bus === true) return;
       if (bus) msgs = bus;
     }
+    if (!msgs.length && !j1939Essaye && await this.essayerJ1939(etape)) return;
     if (!msgs.length){
       const brut = rep.replace(/\s+/g, '').toUpperCase();
       const e = new ErreurVoiture(/UNABLETOCONNECT|NODATA|BUSINIT|TIMEOUT|ERROR|^$/.test(brut)
@@ -411,7 +418,7 @@ export class Voiture {
   // (certaines électriques et hybrides). Lecture seule : rien n'est modifié.
   async essayerUds(etape){
     etape('Recherche des normes récentes');
-    for (const p of ['6', '8']){
+    for (const p of ['6', '8', '7', '9']){ // 7 et 9 : CAN 29 bits (poids lourds Euro VI « WWH-OBD », quelques voitures)
       await this.elm.envoyer('ATSP' + p, 1500);
       this.protocole = p;
       const ms = await this.service01(0x00, 3000, 'obd');
@@ -434,7 +441,7 @@ export class Voiture {
 
   // service 01 (ou son équivalent 22 F4xx en OBD sur UDS) → messages au format [0x41, pid, données…]
   async service01(pid, delai = 2500, mode = this.uds){
-    if (mode === 'moteur') return [];
+    if (mode === 'moteur' || this.j1939) return [];
     if (mode === 'obd'){
       return decouper(await this.elm.envoyer('22F4' + hex2(pid), delai))
         .filter(m => m[0] === 0x62 && m[1] === 0xF4 && m[2] === pid).map(m => [0x41, pid, ...m.slice(3)]);
@@ -472,6 +479,7 @@ export class Voiture {
   }
 
   async vin(){
+    if (this.j1939) return this.vinJ1939();
     if (this.uds) return this.vinUds();
     const lire = async () => {
       const ms = decouper(await this.elm.envoyer('0902', 5000)).filter(m => m[0] === 0x49 && m[1] === 0x02);
@@ -563,6 +571,7 @@ export class Voiture {
   // codes défaut : '03' mémorisés, '07' en attente, '0A' permanents
   // null : pas de réponse exploitable, même au 2e essai (à ne pas confondre avec « aucun défaut »)
   async codes(service){
+    if (this.j1939) return null;
     const id = parseInt(service, 16) + 0x40, liste = new Set();
     let brut = await this.elm.envoyer(service, 6000);
     if (lectureRatee(brut)) brut = await this.elm.envoyer(service, 9000);
@@ -594,12 +603,73 @@ export class Voiture {
 
   // efface les codes et remet à zéro les tests antipollution (service 04)
   async effacer(){
+    if (this.j1939) return false; // poids lourds : lecture seule
     if (this.uds){ // UDS : effacement de tous les défauts du calculateur moteur
       try { await this.adresser('7E0', '7E8'); return !!(await this.demander('14FFFFFF', 8000))?.ok; }
       finally { await this.retablir(); }
     }
     const r = (await this.elm.envoyer('04', 8000)).replace(/\s+/g, '').toUpperCase();
     return r.includes('44');
+  }
+
+  // ----- poids lourds (SAE J1939), lecture seule -----
+  async reglerJ1939(p){
+    const E = this.elm;
+    if (p === 'B' && /\?/.test(await E.envoyer('ATPB4201', 1500))) return false; // 500 kbit/s
+    if (/\?/.test(await E.envoyer('ATSP' + p, 1500))) return false;            // boîtier sans J1939
+    for (const c of ['ATH1', 'ATS1', 'ATJHF0', 'ATJE', 'ATSHEAFFF9']) await E.envoyer(c, 1500);
+    return true;
+  }
+  // un camion répond-il ? Le DM1 (défauts actifs) est obligatoire sur tous les calculateurs J1939 : on le demande à tous
+  async essayerJ1939(etape){
+    etape('Poids lourd, car ou engin ? Recherche de la norme J1939');
+    for (const p of ['A', 'B']){
+      if (this.elm.mort) return false;
+      if (!await this.reglerJ1939(p)){ if (p === 'A'){ this.elm.journal('# Boîtier sans J1939'); break; } continue; }
+      const ms = lireJ1939(await this.elm.envoyer('00FECA', 4000));
+      if (ms.length){
+        this.j1939 = p; this.protocole = p; this.can = false; this.uds = false; this.pids = new Set(); this.rapide = false;
+        this.nomProtocole = `SAE J1939 (poids lourds) ${p === 'A' ? '250' : '500'} kbit/s`;
+        this.elm.journal('# J1939 : ' + [...new Set(ms.map(m => m.sa))].length + ' calculateur(s) répondent');
+        return true;
+      }
+    }
+    for (const c of ['ATH0', 'ATS0', 'ATSP0']) await this.elm.envoyer(c, 1500);
+    return false;
+  }
+  // DM1 (actifs) ou DM2 (passés) de tous les calculateurs → [{ sa, lampes, codes }] ; null si rien n'a répondu
+  async defautsJ1939(dm = 1){
+    let brut = await this.elm.envoyer(dm === 1 ? '00FECA' : '00FECB', 5000);
+    if (!lireJ1939(brut).length) brut = await this.elm.envoyer(dm === 1 ? '00FECA' : '00FECB', 7000);
+    const ms = lireJ1939(brut);
+    if (!ms.length) return null;
+    const pgn = dm === 1 ? 0xFECA : 0xFECB, par = new Map();
+    for (const m of ms){
+      if (m.pgn !== null && m.pgn !== pgn) continue; // accusé de réception (E8) : « je ne sais pas »
+      const d = decoderDm(m.octets); if (!d) continue;
+      const k = par.get(m.sa);
+      if (k){ for (const c of d.codes) if (!k.codes.some(x => x.spn === c.spn && x.fmi === c.fmi)) k.codes.push(c); }
+      else par.set(m.sa, { sa: m.sa, ...d });
+    }
+    return [...par.values()].sort((a, b) => a.sa - b.sa);
+  }
+  async vinJ1939(){
+    for (const m of lireJ1939(await this.elm.envoyer('00FEEC', 5000))){
+      const t = String.fromCharCode(...m.octets).split('*')[0].replace(/[^A-Z0-9]/gi, '').toUpperCase();
+      if (VIN_OK.test(t.slice(-17))) return t.slice(-17);
+    }
+    return '';
+  }
+  async compteursJ1939(){
+    const o = {};
+    for (const c of COMPTEURS){
+      if (o[c.nom] != null) continue;
+      const ms = lireJ1939(await this.elm.envoyer(c.pgn, 2500)).filter(m => m.pgn === parseInt(c.pgn, 16));
+      const m = ms.find(x => x.sa === 0) || ms[0];
+      const v = m ? c.f(m.octets) : null;
+      if (v != null && Number.isFinite(v)) o[c.nom] = { nom: c.nom, valeur: v, unite: c.u };
+    }
+    return o;
   }
 
   // ----- dialogue direct avec un calculateur (CAN 11 bits) -----
@@ -632,6 +702,7 @@ export class Voiture {
   // remet le boîtier en mode OBD standard (diagnostic, valeurs en direct)
   async retablir(){
     this.adresse = null; this.protoAdr = null;
+    if (this.j1939) return this.reglerJ1939(this.j1939);
     if (this.etendu){ await this.elm.envoyer('ATCEA', 1500); this.etendu = false; }
     await this.elm.envoyer('ATD', 2000);
     const mem = ligneMem(), extra = mem && mem.p === this.protocole ? ligneCmds(mem) : [];

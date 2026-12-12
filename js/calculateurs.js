@@ -104,6 +104,10 @@ function nomCalc(marque, tx, type){
   return PAR_MARQUE[norm(marque)]?.[tx] || PAR_TYPE[type] || STANDARD[tx] || 'Calculateur ' + tx;
 }
 
+// calculateurs trouvés par la recherche complète sur la voiture connectée (gardés par voiture, voir l'appli)
+let trouvesVoiture = [];
+export const definirTrouves = l => { trouvesVoiture = Array.isArray(l) ? l.filter(c => c && typeof c.tx === 'string') : []; };
+
 // calculateurs à interroger pour cette marque (le moteur 7E0 est déjà lu par le diagnostic OBD)
 export async function cibles(marque){
   const b = await chargerBase();
@@ -135,6 +139,7 @@ export async function cibles(marque){
   for (const tx of ['7E1', '7E2', '7E3', '7E4']){ const e = liste.find(x => x[0] === tx && !x[2]); ajouter(tx, e?.[1], e?.[3]); }
   for (const e of liste) if (!e[2]) ajouter(e[0], e[1], e[3]);
   for (const [tx, rx, ext, nom, o] of CARROSSERIE[famille(marque)] || []) ajouter(tx, rx, '', nom, ext, o);
+  for (const c of trouvesVoiture) ajouter(c.tx, c.rx, '', c.nom || '');
   return sortie;
 }
 
@@ -247,4 +252,63 @@ export async function effacerCalculateurs(v, liste){
     }
   } finally { await v.retablir(); }
   return n;
+}
+
+// ---------- recherche de tous les calculateurs (toutes marques) ----------
+// Une question de présence (« tester present », 3E 00 : ne change rien, ne démarre aucune session) à chaque adresse de
+// diagnostic : CAN 11 bits de 700 à 7F7 (sauf 7DF, adresse de tous, et 7E8 à 7EF, réponses du moteur et de la boîte),
+// puis CAN 29 bits 18 DA xx F1 (adresses 00 à EF, sauf 33). Le boîtier écoute toutes les réponses (filtre large, en-têtes
+// affichés) : on note qui répond et à quelle adresse. Lecture seule, environ 1 à 2 minutes. o.arret() : arrêter.
+const h2 = n => n.toString(16).toUpperCase().padStart(2, '0');
+const PRESENT = '(7E00|7F3E[0-9A-F]{2})';
+export function reponsesPresence(brut, bits29){
+  const re = bits29 ? new RegExp('^18DAF1([0-9A-F]{2})0[1-7]' + PRESENT) : new RegExp('^([0-7][0-9A-F]{2})0[1-7]' + PRESENT);
+  return brut.split(/[\r\n]+/).map(l => l.replace(/\s+/g, '').toUpperCase().match(re)?.[1]).filter(Boolean);
+}
+export async function balayer(v, marque, progres = () => {}, o = {}){
+  const E = v.elm, trouves = [], lent = /^[89]$/.test(v.protocole || '');
+  const ids11 = []; for (let id = 0x700; id <= 0x7F7; id++) if (id !== 0x7DF && !(id >= 0x7E8 && id <= 0x7EF)) ids11.push(id);
+  const ids29 = o.bits29 === false ? [] : [...Array(0xF0).keys()].filter(a => a !== 0x33);
+  const total = ids11.length + ids29.length;
+  const reg = async c => { if (!/OK/.test(await E.envoyer(c, 1500)) && !/OK/.test(await E.envoyer(c, 2500))) throw new Error('Le boîtier n\'accepte pas la recherche (' + c + ').'); };
+  try {
+    v.adresse = null; v.protoAdr = null; v.etendu = false;
+    for (const c of ['ATSP' + (lent ? '8' : '6'), 'ATH1', 'ATAT0', 'ATST19', 'ATCRA', 'ATCF700', 'ATCM700']) await reg(c);
+    for (const [i, id] of ids11.entries()){
+      if (E.mort || o.arret?.()) return null;
+      progres(i / total, 'CAN 11 bits : adresse ' + hex3(id), trouves.length);
+      await reg('ATSH' + hex3(id));
+      for (const rx of reponsesPresence(await E.envoyer('3E00', 1200), false)){
+        if (rx !== hex3(id) && !trouves.some(x => x.rx === rx)) trouves.push({ tx: hex3(id), rx });
+      }
+    }
+    if (ids29.length){
+      for (const c of ['ATSP' + (lent ? '9' : '7'), 'ATCP18', 'ATCRA', 'ATCF18DAF100', 'ATCM1FFFFF00']) await reg(c);
+      for (const [i, a] of ids29.entries()){
+        if (E.mort || o.arret?.()) return null;
+        progres((ids11.length + i) / total, 'CAN 29 bits : adresse ' + h2(a), trouves.length);
+        await reg('ATSHDA' + h2(a) + 'F1');
+        for (const rx of reponsesPresence(await E.envoyer('3E00', 1200), true)){
+          if (!trouves.some(x => x.rx === rx && x.tx.length === 4)) trouves.push({ tx: 'DA' + rx, rx });
+        }
+      }
+    }
+  } finally { if (!E.mort) await v.retablir(); }
+  // nom de chaque calculateur trouvé : celui qu'il donne lui-même (22 F197, norme UDS), sinon celui de la base
+  try {
+    for (const [i, c] of trouves.entries()){
+      if (E.mort || o.arret?.()) break;
+      progres(1, 'Nom des calculateurs : ' + (i + 1) + ' sur ' + trouves.length, trouves.length);
+      let nom = '';
+      try {
+        await v.adresser(c.tx, c.rx);
+        const r = await v.demander('22F197', 1500);
+        if (r?.ok && r.ok[1] === 0xF1 && r.ok[2] === 0x97) nom = String.fromCharCode(...r.ok.slice(3).filter(x => x >= 0x20 && x < 0x7F)).trim();
+      } catch {}
+      // le nom de la base (en français) d'abord ; sinon celui que donne le calculateur ; sinon son adresse
+      const base = c.tx.length === 4 ? '' : nomCalc(marque, c.tx, '');
+      c.nom = base && !/^Calculateur /.test(base) ? base : nom && nom.length >= 2 ? nom : c.tx.length === 4 ? 'Calculateur 29 bits ' + c.rx : base;
+    }
+  } finally { if (!E.mort) await v.retablir(); }
+  return trouves;
 }
