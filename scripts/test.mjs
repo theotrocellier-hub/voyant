@@ -345,3 +345,72 @@ console.log('\nextrait du journal :\n' + log.filter(l => l.startsWith('#')).join
   const app = await readFile(new URL('../public/js/app.js', import.meta.url), 'utf8'), sw = await readFile(new URL('../public/sw.js', import.meta.url), 'utf8');
   ok(app.match(/const VERSION = '([^']+)'/)[1] === sw.match(/const CACHE = '([^']+)'/)[1] && sw.includes("'js/essai.js'"), 'version de l\'appli = cache, essai.js en cache');
 }
+
+// v16 : chercher un code, contrôle avant achat, valeurs en direct enregistrées
+{
+  const { analyserRecherche, chercherFiches } = await import(R + 'codes.js');
+  const a = s => analyserRecherche(s);
+  ok(a('p0420').code === 'P0420' && a('C0035-31').code === 'C0035' && a('C0035-31').panne === 0x31 && a('0420').sansLettre && a(' U 0100 ').code === 'U0100', 'recherche : codes tapés de plusieurs façons');
+  ok(a('df001').sorte === 'df' && a('4A2B10').sorte === 'hexa' && a('ca').sorte === 'court' && a('').sorte === 'vide', 'recherche : code Renault DF, code hexadécimal, trop court, vide');
+  const cat = chercherFiches(a('Catalyseur').mots), rates = chercherFiches(a('ratés cylindre 3').mots);
+  ok(cat.liste.length > 0 && cat.liste.every(x => /catalyseur/i.test(x.titre) || x.rang === 1) && rates.liste.some(x => x.code === 'P0303'), 'recherche par mots, sans accents : catalyseur (' + cat.liste.length + '), ratés cylindre 3 → P0303');
+
+  const { lireCalculateurs, vinOctets } = await import(R + 'calculateurs.js');
+  const { analyserOccasion, lireKm } = await import(R + 'occasion.js');
+  const oc = [...'VF15RRL0H49123456'].map(c => c.charCodeAt(0));
+  ok(vinOctets(oc) === 'VF15RRL0H49123456' && vinOctets(new Array(17).fill(0)) === 'vierge' && vinOctets(new Array(17).fill(0x30)) === 'vierge' && vinOctets([0x41, 0x42]) === null && vinOctets(oc.map((x, i) => i === 3 ? 0x01 : x)) === null, 'VIN des calculateurs : valide, vierge, illisible');
+  ok(lireKm('87 400') === 87400 && lireKm('87.400 km') === 87400 && lireKm('') === null && lireKm('abc') === null, 'kilométrage tapé');
+
+  // Clio de démo : tableau de bord d'une autre voiture, ABS et habitacle au bon VIN
+  const to = new TransportDemo(); await to.ouvrir();
+  const envoyes = [], eo = new Elm(to, () => {}); const av = eo.envoyer.bind(eo); eo.envoyer = (q, d) => { envoyes.push(q); return av(q, d); };
+  const vo = new Voiture(eo); await vo.connecter(() => {});
+  const calcs = await lireCalculateurs(vo, 'Renault', () => {}, { vin: true });
+  const parTx = Object.fromEntries(calcs.map(k => [k.tx, k.vin]));
+  ok(parTx['740'] === 'VF15RRL0H49123456' && parTx['745'] === 'VF15RRL0H49123456' && parTx['743'] === 'VF15R4N0H48765432', 'VIN lus : ABS (22 F190), habitacle (21 81), tableau de bord');
+  ok(!envoyes.some(q => /^(14|04|2E|3B|31|30)/.test(q)), 'contrôle avant achat : rien d\'écrit, rien d\'effacé');
+  const etat = await vo.etat(), codes = new Map();
+  for (const [svc, st] of [['03', 'memorise'], ['07', 'attente'], ['0A', 'permanent']]) for (const c of await vo.codes(svc)){ if (!codes.has(c)) codes.set(c, { code: c, statuts: [] }); codes.get(c).statuts.push(st); }
+  const compteurs = {}; for (const p of [0x31, 0x30, 0x4E, 0x21, 0xA6]) compteurs[p] = await vo.valeur(p);
+  const o = analyserOccasion({ etat, codes: [...codes.values()], compteurs, calculateurs: calcs, vin: 'VF15RRL0H49123456', kmAffiche: 87400 });
+  const titres = o.points.map(p => p.titre);
+  ok(o.n === 3 && titres.some(t => /Combiné d'instruments venu d'une autre voiture/.test(t)) && titres.includes('Voyant moteur allumé') && titres.includes('Kilométrage cohérent'),
+    'démo : ' + o.titre + ' (' + titres.join(' | ') + ')');
+  ok(!titres.includes('Panne effacée, réparation pas vérifiée') && titres.includes('Pas d\'effacement récent') && titres.includes('Test des vapeurs d\'essence pas fini') && !titres.includes('Tests antipollution pas finis'), 'démo : P0301 permanent et mémorisé, effacé il y a 1 240 km → pas d\'effacement caché ; vapeurs d\'essence pas fini = normal');
+
+  // scénarios : effacé juste avant la visite, panne effacée non réparée, compteur trafiqué, voiture saine
+  const c = (pid, v) => ({ [pid]: { valeur: v } });
+  const mons = pret => [{ nom: 'Catalyseur', pret }, { nom: 'Sondes lambda', pret }, { nom: 'Ratés d\'allumage', pret: true, continu: true }];
+  const efface = analyserOccasion({ etat: { voyant: false, moniteurs: mons(false) }, codes: [{ code: 'P0420', statuts: ['permanent'] }], compteurs: { ...c(0x31, 12), ...c(0x30, 2), ...c(0x4E, 25) }, calculateurs: [], vin: '' });
+  ok(efface.n === 2 && efface.points[0].n === 2 && efface.points.some(p => p.titre === 'Défauts effacés il y a peu' && /12 km/.test(p.texte) && /2 tests antipollution/.test(p.texte)) && efface.points.some(p => /P0420/.test(p.texte)), 'effacé juste avant la visite : ' + efface.titre);
+  const trafique = analyserOccasion({ etat: { voyant: false, moniteurs: mons(true) }, compteurs: { ...c(0x31, 3000), ...c(0x30, 200) }, calculateurs: [], kmAffiche: 1500 });
+  ok(trafique.n === 3 && trafique.points.some(p => p.titre === 'Kilométrage impossible'), 'compteur trafiqué : plus de km depuis l\'effacement que le compteur');
+  const a6 = analyserOccasion({ compteurs: { ...c(0xA6, 182000), ...c(0x31, 65535) }, calculateurs: null, kmAffiche: 95000 });
+  ok(a6.n === 3 && a6.points.some(p => p.titre === 'Le compteur affiche moins que le moteur') && a6.points.some(p => /sans réseau CAN/.test(p.texte)), 'kilométrage du moteur plus grand que le compteur');
+  const moteurChange = analyserOccasion({ calculateurs: [{ nom: 'ABS / ESP', vin: 'VF1AAAAA012345678', codes: [] }, { nom: 'Airbag', vin: 'VF1AAAAA012345678', codes: [] }], vin: 'VF1BBBBB012345678' });
+  ok(moteurChange.points.some(p => p.titre === 'Calculateur moteur venu d\'une autre voiture'), 'deux calculateurs d\'accord contre le moteur : c\'est le moteur qui vient d\'ailleurs');
+  const sain = analyserOccasion({ etat: { voyant: false, moniteurs: mons(true) }, compteurs: { ...c(0x31, 9000), ...c(0x30, 250) }, calculateurs: [{ nom: 'ABS / ESP', vin: 'VF1AAAAA012345678', codes: [] }, { nom: 'Airbag', vin: 'vierge', codes: [] }], vin: 'VF1AAAAA012345678', kmAffiche: 60000 });
+  ok(sain.n === 1 && sain.points.some(p => p.titre === 'Airbag jamais programmé') && sain.points.some(p => p.titre === 'Même VIN partout'), 'calculateur vierge : à vérifier');
+  ok(analyserOccasion({ etat: { voyant: false, moniteurs: mons(true) }, compteurs: c(0x31, 9000), calculateurs: [{ nom: 'ABS / ESP', vin: 'VF1AAAAA012345678', codes: [] }], vin: 'VF1AAAAA012345678' }).titre === 'Rien de suspect', 'voiture saine : rien de suspect');
+
+  // valeurs en direct : enregistrement, fichier CSV, courbe
+  const { Enregistrement, tracer, reduire, graduations } = await import(R + 'direct.js');
+  const en = new Enregistrement({ voiture: 'x', marque: 'Renault', debut: 1_000_000 });
+  en.ajouter(1_000_000, [{ pid: 0x0C, nom: 'Régime moteur', valeur: 780.25, unite: 'tr/min', d: 0 }, { pid: 0x42, nom: 'Tension du calculateur', valeur: 14.123, unite: 'V', d: 1 }]);
+  en.ajouter(1_000_500, [{ pid: 0x0C, nom: 'Régime moteur', valeur: 2450, unite: 'tr/min', d: 0 }]);
+  en.arreter(1_001_000);
+  const csv = en.csv(), lignes = csv.replace('﻿', '').trim().split('\r\n');
+  ok(csv.startsWith('﻿') && lignes[0] === 'Temps (s);Heure;Régime moteur (tr/min);Tension du calculateur (V)' && /^0;[\d:]+;780,3;14,12$/.test(lignes[1]) && /^0,5;[\d:]+;2450;$/.test(lignes[2]), 'fichier CSV : ' + lignes.slice(0, 3).join(' / '));
+  const re = Enregistrement.depuis(JSON.parse(JSON.stringify(en.versObjet())));
+  ok(re && !re.actif && re.nb === 3 && re.points(0x0C).length === 2 && re.points(0x42).length === 1 && re.csv() === csv, 'enregistrement gardé sur le téléphone et relu à l\'identique');
+  const pts = Array.from({ length: 5000 }, (_, i) => [i * 10, i === 2500 ? 999 : Math.sin(i / 50)]);
+  const red = reduire(pts, 0, 50000, 200);
+  ok(red.length <= 400 && red.some(p => p[1] === 999), 'courbe réduite à 2 points par pixel, pic gardé (' + red.length + ' points)');
+  const g = graduations(11.8, 14.4);
+  ok(g.lo <= 11.8 && g.hi >= 14.4 && g.l.length >= 3 && g.l.length <= 6, 'graduations rondes : ' + g.l.join(' '));
+  const tr = tracer([[0, 89], [1000, 90], [20000, 91]], { largeur: 320, t0: 0, t1: 20000, repere: [-40, 108], d: 0, nom: 'Température du moteur' });
+  ok(/<path class="trait" d="M[\d.]+ [\d.]+L[\d.]+ [\d.]+M/.test(tr.html) && !/limite/.test(tr.html), 'courbe : trait coupé après 10 s sans mesure, limite lointaine pas dessinée');
+  ok(/limite 108/.test(tracer([[0, 100], [1000, 104]], { largeur: 320, t0: 0, t1: 1000, repere: [-40, 108], d: 0 }).html), 'courbe : limite proche dessinée');
+  const sw = await readFile(new URL('../public/sw.js', import.meta.url), 'utf8');
+  ok(sw.includes("'js/occasion.js'") && sw.includes("'js/direct.js'"), 'nouveaux modules en cache');
+}

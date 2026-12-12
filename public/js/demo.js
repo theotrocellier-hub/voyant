@@ -6,6 +6,7 @@
 
 const hex = (n, l = 2) => Math.round(n).toString(16).toUpperCase().padStart(l, '0');
 const ascii = s => [...s].map(c => hex(c.charCodeAt(0))).join('');
+const VIN = 'VF15RRL0H49123456';
 const enc = c => { // 'P0301' → '0301'
   const s = 'PCBU'.indexOf(c[0]);
   return hex((s << 6) | (parseInt(c[1], 16) << 4) | parseInt(c[2], 16)) + c.slice(3);
@@ -39,6 +40,8 @@ export class TransportDemo {
     this.dtcUch = [[0x92, 0x01, 0x00]];         // B1201, mémorisé
     // moteur : 'tourne' (ralenti), 'arret' (contact mis), 'demarrage' (démarreur en cours)
     this.moteur = 'tourne'; this.conso = false; this.tDemarrage = 0;
+    // VIN gardé par chaque calculateur (contrôle avant achat) : le tableau de bord vient d'une autre Clio
+    this.vinCompteur = 'VF15R4N0H48765432';
   }
   // imite le geste du conducteur pendant le test batterie (mode démo seulement)
   simuler(ev){
@@ -152,7 +155,7 @@ export class TransportDemo {
       v.memorises = []; v.attente = []; v.incomplets = 0x65; v.kmEfface = 0; v.kmVoyant = 0; v.figee = false; v.rates = [0, 0, 0, 0]; v.ratesTrajet = [0, 0, 0, 0];
       return '44';
     }
-    if (c === '0902') return multi('490201' + ascii('VF15RRL0H49123456'));
+    if (c === '0902') return multi('490201' + ascii(VIN));
     if (/^02[0-9A-F]{2}00$/.test(c)){
       if (!v.figee) return 'NO DATA';
       const pid = parseInt(c.slice(2, 4), 16);
@@ -172,6 +175,7 @@ export class TransportDemo {
 
   // ABS / ESP (UDS)
   abs(c){
+    if (c === '22F190') return multi('62F190' + ascii(VIN));
     if (/^1902(FF|AF)$/.test(c)) return multi('5902FF' + this.dtcAbs.map(d => d.map(o => hex(o)).join('')).join(''));
     if (c === '14FFFFFF'){ // le capteur est vraiment abîmé : le défaut revient quelques secondes après l'effacement
       const avant = this.dtcAbs; this.dtcAbs = [];
@@ -183,6 +187,7 @@ export class TransportDemo {
 
   // boîtier habitacle T4 (Visteon, diag 12, logiciel 0016)
   habitacle(c){
+    if (c === '2181') return multi('6181' + ascii(VIN) + 'A1B2'); // KWP Renault : VIN + CRC
     if (/^1902(FF|AF)$/.test(c)) return '7F1911';
     if (c === '1802FF00') return '7F1811';
     if (c === '17FF00') return multi('57' + hex(this.dtcUch.length) + this.dtcUch.map(d => d.map(o => hex(o)).join('')).join(''));
@@ -212,6 +217,7 @@ export class TransportDemo {
   // compteur (GK5, diag 16, logiciel 0062)
   compteur(c){
     if (/^1902(FF|AF)$/.test(c)) return '5902FF';
+    if (c === '22F190') return multi('62F190' + ascii(this.vinCompteur));
     const s = this.sessionUds('clu', c); if (s) return s;
     if (!this.session.clu) return '7F' + c.slice(0, 2) + '7F';
     if (c === '2180') return multi('6180' + '8200A41B07' + hex(16) + ascii('GK5') + '0A0B0C0D0E' + '0062' + '0003');
@@ -238,7 +244,7 @@ export class TransportDemo {
     if (this.uds){
       if (/^1902(FF|AF)$/.test(c)) return multi('5902FF' + this.dtcUds.map(d => d.map(o => hex(o)).join('')).join(''));
       if (c === '14FFFFFF'){ this.dtcUds = []; return '54'; }
-      if (c === '22F190') return multi('62F190' + ascii('VF15RRL0H49123456'));
+      if (c === '22F190') return multi('62F190' + ascii(VIN));
     }
     const s = this.sessionUds('moteur', c); if (s) return s;
     return '7F' + c.slice(0, 2) + '31';
@@ -247,7 +253,7 @@ export class TransportDemo {
   // voiture « OBD sur UDS » : plus de service 01, les mêmes valeurs par 22 F4xx ; pas de 22 F401 (état par les défauts)
   obdUds(c){
     if (/^0[1-9A]/.test(c)) return c === '0100' ? 'SEARCHING...\rUNABLE TO CONNECT' : 'NO DATA';
-    if (c === '22F802') return multi('62F802' + ascii('VF15RRL0H49123456'));
+    if (c === '22F802') return multi('62F802' + ascii(VIN));
     const m = c.match(/^22F4([0-9A-F]{2})$/);
     if (!m) return 'NO DATA';
     const pid = parseInt(m[1], 16);

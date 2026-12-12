@@ -10,6 +10,13 @@ Norme OBD commune à toutes les voitures (essence depuis 2001, diesel depuis 200
 - Voyant moteur, nombre de codes et tests antipollution (01 01), fusionnés quand plusieurs calculateurs répondent (moteur, boîte automatique, hybride) : un test n'est « fait » que si tous l'ont fait. Filtre à particules essence reconnu.
 - Défauts mémorisés (03), en attente (07), permanents (0A), conditions au moment de la panne (02).
 - **Essai complet de Voyant** (`js/essai.js`) : toutes les lectures à la suite sur la vraie voiture, en lecture seule (aucun effacement, aucun test d'actionneur, aucun réglage changé) : boîtier et voiture, défauts du moteur, valeurs standard, autres calculateurs, « L'essentiel » des valeurs constructeur (40 demandes au plus), boîtier habitacle et tableau de bord Renault (identification et états seulement), options. Une étape qui échoue n'arrête pas les suivantes. Le rapport (chaque lecture, durée, erreur) et le journal de l'essai se partagent en fichier.
+- **Contrôle avant achat d'occasion** (`js/occasion.js`), lecture seule. Il cherche ce qui trahit un problème caché :
+  - défauts effacés juste avant la visite : distance (PID 31), démarrages à froid (PID 30) et temps moteur (PID 4E) depuis l'effacement presque à zéro, tests antipollution pas refaits. Si les défauts n'ont pas été effacés récemment, un test des vapeurs d'essence pas fini est jugé normal (il est long à se faire) ;
+  - panne effacée mais pas réparée : code permanent (0A) sans le code mémorisé (03) ;
+  - pièce venue d'une autre voiture ou jamais programmée : VIN de chaque calculateur (`22 F190` en UDS, `21 81` sur les calculateurs Renault en KWP, 17 caractères puis un CRC). La référence est le VIN le plus fréquent, moteur compris : si deux calculateurs sont d'accord contre le moteur, c'est le moteur qui vient d'ailleurs. Un tableau de bord d'une autre voiture est signalé comme le plus grave (kilométrage peut-être faux) ;
+  - kilométrage qui ne colle pas avec celui que l'on tape : kilométrage du moteur (PID A6), ou distance depuis l'effacement plus grande que le compteur ;
+  - verdict en 4 niveaux (Rien de suspect, À vérifier, Méfiance, Gros doute), les chiffres lus, le VIN de chaque calculateur et 3 vérifications à faire soi-même (carte grise, témoins au contact, HistoVec). Les textes disent que ce sont des indices, pas des preuves. Le rapport se partage et se met en PDF comme le diagnostic.
+- **Chercher un code**, même sans boîtier : code tapé de plusieurs façons (`p0420`, `C0035-31` avec le type de panne, `0420`), code Renault interne (`DF001`, expliqué), code hexadécimal BMW, ou des mots (« catalyseur », « ratés cylindre 3 ») cherchés dans les fiches françaises, sans tenir compte des accents. Bouton « Chercher sur internet » (code et marque seulement), aussi dans le rapport pour les codes sans fiche.
 - **Ratés d'allumage par cylindre** (service 06, CAN) : MID A2 à AD, TID 0B (moyenne des 10 derniers trajets) et 0C (trajet en cours). Format vérifié dans python-OBD.
 - **Voitures récentes « OBD sur UDS »** (SAE J1979-2), qui ne répondent plus à 01 00. Lecture seule :
   - valeurs par `22 F4xx` (même numéro que le PID) ;
@@ -35,6 +42,9 @@ Norme OBD commune à toutes les voitures (essence depuis 2001, diesel depuis 200
   - tient compte des alternateurs pilotés.
 - **Animation 3D** pendant le diagnostic (`js/anim3d.js`) : voiture en fil de fer dessinée sur un canvas, sans bibliothèque. La partie lue s'allume (moteur, roues pour l'ABS, habitacle pour l'airbag…). Image fixe si le téléphone demande moins d'animations.
 - Circuit 24 V (camions, cars) reconnu : seuils du test batterie doublés.
+- **Valeurs en direct : courbes et enregistrement** (`js/direct.js`).
+  - Touche une valeur pour voir sa courbe (3 au plus, chacune avec sa propre échelle, sans double axe) ; les valeurs suivies sont lues à chaque tour, les autres un tour sur six. Courbe des 2 dernières minutes, ou de tout l'enregistrement. Le doigt sur la courbe donne la valeur et l'heure du point le plus proche. Limite haute ou basse en pointillé quand elle est proche. Écart minimal par unité (1 V, 10 °C, 200 tr/min…) : une valeur stable reste plate. Le trait est coupé après 10 s sans mesure.
+  - « Enregistrer » garde chaque mesure (aussi sur le téléphone toutes les 10 s, `voyant:enregistrement`, 20 000 tours au plus), puis « Partager le fichier » donne un CSV (point-virgule, virgule décimale, UTF-8 avec BOM : s'ouvre tel quel dans Excel et Numbers en français). Après une coupure Bluetooth suivie d'une reconnexion automatique, les valeurs et l'enregistrement reprennent seuls ; « Reprendre » continue le même fichier.
 - **Ratés en direct** : depuis le rapport, les compteurs du service 06 sont relus toutes les 1,5 s, moteur tournant.
 - Niveau d'AdBlue (PID 85, octet F). État de santé de la batterie de traction des électriques et hybrides rechargeables (SAE J1979-3, `22 F4 B2`, A × 100 / 255), testé seulement en simulation.
 
@@ -94,6 +104,8 @@ Réglages à activer ou désactiver, rangés dans les calculateurs (`js/options.
 - `public/js/valise.js` : onglet Valise (calculateurs, valeurs OBDb, tests d'actionneurs, états T4, tableau de bord).
 - `public/js/kline.js` : calculateurs en ligne K (initialisation rapide ou à 5 bauds, lecture seule).
 - `public/js/essai.js` : essai complet (toutes les lectures enchaînées) et son rapport.
+- `public/js/occasion.js` : analyse du contrôle avant achat.
+- `public/js/direct.js` : enregistrement des valeurs en direct, fichier CSV, courbes en SVG.
 - `public/js/app.js` : interface.
 - `public/sw.js` : réseau d'abord, cache en secours.
 

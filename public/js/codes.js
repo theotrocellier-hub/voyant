@@ -330,3 +330,31 @@ export async function fiche(code, marque){
   };
 }
 export const nbFiches = () => Object.keys(F).length;
+
+// ---------- recherche d'un code, sans voiture ----------
+// Ce que la personne a tapé : un code (« p0420 », « C0035-31 » avec le type de panne), un code sans sa lettre (« 0420 »),
+// un code Renault interne (« DF001 »), un code maison en hexadécimal (BMW : « 4A2B10 ») ou des mots (« catalyseur »).
+const sansAccents = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+export function analyserRecherche(texte){
+  const brut = String(texte || '').trim(), c = brut.replace(/[\s.\-_/]+/g, '').toUpperCase();
+  if (!c) return { sorte: 'vide' };
+  let m = c.match(/^([PCBU][0-9A-F]{4})([0-9A-F]{2})?$/);
+  if (m) return { sorte: 'code', code: m[1], panne: m[2] ? parseInt(m[2], 16) : null };
+  if (/^[0-3][0-9A-F]{3}$/.test(c)) return { sorte: 'code', code: 'P' + c, panne: null, sansLettre: true };
+  if (/^DF\d{3,4}$/.test(c)) return { sorte: 'df', code: c };
+  if (/^[0-9A-F]{6}$/.test(c) && /\d/.test(c)) return { sorte: 'hexa', code: c };
+  const mots = sansAccents(brut).split(/[^a-z0-9]+/).filter(x => x.length >= 3);
+  if (!mots.length) return { sorte: 'court' };
+  return { sorte: 'mots', mots };
+}
+// fiches en français qui contiennent tous les mots (titre d'abord), 12 au plus
+export function chercherFiches(mots, max = 12){
+  const l = [];
+  for (const [code, f] of Object.entries(F)){
+    const titre = sansAccents(f.t), tout = titre + ' ' + sansAccents([f.e, ...(f.c || [])].join(' '));
+    if (!mots.every(x => tout.includes(x))) continue;
+    l.push({ code, titre: f.t, g: f.g, rang: mots.every(x => titre.includes(x)) ? 0 : 1 });
+  }
+  l.sort((a, b) => a.rang - b.rang || a.code.localeCompare(b.code));
+  return { liste: l.slice(0, max), reste: Math.max(0, l.length - max) };
+}
