@@ -495,3 +495,70 @@ console.log('\nextrait du journal :\n' + log.filter(l => l.startsWith('#')).join
   ok(lireVin('VYS1A2B3C4D567890').marque === 'Renault' && lireVin('VYS1A2B3C4D567890').pays === 'France' && lireVin('XP7YGCEK0PB123456').pays === 'Allemagne'
     && lireVin('LFZ63AL50RD123456').marque === 'Leapmotor' && lireVin('HXMAA1234PB123456').pays === 'Chine', 'VIN : nouvelles marques et usines');
 }
+
+// v19 : Mégane 3 / Scénic 3 (boîtier habitacle BCM95) ; un boîtier T4 n'est reconnu que par sa version exacte
+{
+  const O = await import(R + 'options.js'), V = await import(R + 'valise.js');
+  const id = (diag, fournisseur, logiciel, version) => ({ diag, fournisseur, logiciel, version });
+  ok(O.estBcm95(id(4, '001', '140E', '2400')) && !O.estT4(id(4, '001', '140E', '2400')), 'BCM95 (Scénic 3) reconnu, et plus pris pour un boîtier de Clio 4');
+  ok(!O.estT4(id(4, '001', '0001', '0000')) && !O.estT4(id(4, '001', '1409', '0000')) && !O.estT4(id(4, '021', '0002', '0000')) && O.estT4(id(12, '021', '0016', '0001')),
+    'T4 : version exacte exigée (boîtiers Kadjar, Laguna 3, Twingo 2 refusés ; Clio 4 acceptée)');
+  ok(!O.estBcm95(id(4, '001', '140E', '9999')) && !O.estBcm95(id(5, '001', '140E', '2400')), 'BCM95 de version inconnue : refusé');
+  const i95 = O.identRenault([0x61, 0x80, 0x82, 0, 0xFE, 0x1B, 0x22, 4, 0x30, 0x30, 0x31, 1, 2, 3, 4, 5, 0x14, 0x0E, 0x24, 0x00]);
+  ok(i95.logiciel === '140E' && i95.version === '2400' && i95.fournisseur === '001', 'identification 21 80 : version lue (octets 19 et 20, comme DDT4All)');
+
+  const ts = new TransportDemo({ scenic: true }); await ts.ouvrir();
+  const env = [], es = new Elm(ts, () => {}); const av = es.envoyer.bind(es); es.envoyer = (q, d) => { env.push(q); return av(q, d); };
+  const vs = new Voiture(es); await vs.connecter(() => {});
+  ok(await vs.vin() === 'VF1JZ1R0H45123456', 'Scénic 3 de démo : VIN lu');
+  const js = [], cs = new Codage(vs, optionsPour('Renault'), 'VF1JZ1R0H45123456', { demo: true, journal: l => js.push(l) });
+  const os = await cs.lireTout(() => {});
+  const nomVal = o => `${o.id}=${o.choix[cs.valeurs[o.id]]}`;
+  ok(os.map(nomVal).sort().join() === ['accompagnement-bcm95=Non', 'goutte-bcm95=Oui', 'relock-bcm95=Activé', 'ss-upc=Actif', 'warnings-bcm95=Oui'].join(),
+    'Scénic 3 : options trouvées (' + os.map(nomVal).join(' | ') + ')');
+  ok(js.some(l => /Boîtier BCM95 \(Mégane 3, Scénic 3\), logiciel 140E, version 2400/.test(l)), 'Scénic 3 : boîtier habitacle identifié avant toute lecture');
+  ok(!env.some(q => /^(2200AD|211B|2139|215E|215B|220121|22011B|220134|220140)$/.test(q)), 'Scénic 3 : aucun réglage de la Clio 4 demandé (boîtier ni compteur)');
+  const opt = k => os.find(o => o.id === k);
+  await cs.changer(opt('accompagnement-bcm95'), 1);
+  ok((ts.b95['0A'][0] & 0x01) === 1 && ts.b95['0A'][0] === 0x19 && cs.valeurs['accompagnement-bcm95'] === 1, 'éclairage d\'accompagnement activé (3B 3A 01), autres réglages du groupe intacts');
+  await cs.changer(opt('relock-bcm95'), 0); ok(ts.b95['0B'][0] === 0, 'reverrouillage automatique désactivé (3B 15 00)');
+  await cs.changer(opt('relock-bcm95'), 1); ok(ts.b95['0B'][0] === 2, 'reverrouillage automatique remis à 2 minutes');
+  await cs.changer(opt('goutte-bcm95'), 0); ok(ts.b95['07'][0] === 0x90, 'balayage anti-gouttes désactivé (3B 50 00), essuie-glace toujours configuré');
+  await cs.changer(opt('warnings-bcm95'), 0); ok(ts.b95['09'][0] === 0x01, 'warnings au freinage désactivés (3B 1B 00), le reste du groupe intact');
+  await cs.changer(opt('ss-upc'), 0); ok(ts.upc === 0x01, 'Scénic 3 : Stop & Start désactivé dans l\'UPC (0752 = 01)');
+  ok(ts.ecritures95.join() === '3B3A01,3B1500,3B1502,3B5000,3B1B00', 'Scénic 3 : seules les écritures demandées sont parties (' + ts.ecritures95.join() + ')');
+  ok(cs.origine(opt('accompagnement-bcm95')) === 0 && cs.origine(opt('relock-bcm95')) === 1, 'Scénic 3 : réglages d\'origine gardés');
+  // une option de Clio 4 forcée sur ce boîtier : refusée avant d'écrire
+  let er = null; try { await cs.changer(optionsPour('Renault').options.find(o => o.id === 'vitres'), 1); } catch (e){ er = e; }
+  ok(er && /n'existe pas/.test(er.message) && !env.some(q => /^3B44/.test(q)), 'réglage de Clio 4 sur un Scénic 3 : refusé, rien envoyé');
+  ok(Array.isArray(await vs.codes('03')) && vs.protocole === '6', 'Scénic 3 : diagnostic normal après les options');
+  // Valise : états en direct seulement
+  const A = new V.Actionneurs(vs, () => {}); const info = await A.entrer();
+  ok(info.famille === 'BCM95' && info.commandes.length === 0 && info.lignes.some(([k, x]) => k === 'Logiciel' && /2400/.test(x)), 'Valise : BCM95 reconnu, aucune commande proposée');
+  const et = await A.etats();
+  const puce = n => et.groupes.flatMap(([, l]) => l).find(([x]) => x === n)?.[1];
+  ok(puce('Porte conducteur ouverte') === 1 && puce('Porte passager ouverte') === 0 && puce('Commodo : position') === 1 && puce('Commodo : clignotant gauche') === 1
+    && puce('Clignotant gauche allumé') === 1 && puce('Commodo : route') === 0, 'Valise : états du Scénic 3 (porte, feux, clignotant)');
+  ok(et.valeurs.some(([k, x]) => /batterie/.test(k) && x === '12,4 V') && et.valeurs.some(([k, x]) => /extérieure/.test(k) && x === '8 °C')
+    && et.valeurs.some(([k, x]) => /Vitesse/.test(k) && x === '0 km/h'), 'Valise : batterie, température extérieure, vitesse : ' + et.valeurs.map(x => x[1]).join(', '));
+  const n0 = ts.ecritures95.length; er = null; try { await A.lancer({ n: 'Feux de détresse', id: 0x08, hold: true }); } catch (e){ er = e; }
+  ok(er && ts.ecritures95.length === n0 && !env.some(q => /^30/.test(q)), 'Valise : aucune commande envoyée au BCM95');
+  ok((await A.animer(V.ANIMATIONS[0], () => true)) === 0 && !env.some(q => /^30/.test(q)), 'Valise : pas d\'animation sur ce boîtier');
+  await A.sortir();
+  ok(A.timer === null && env.includes('1081'), 'Valise : session du BCM95 fermée proprement');
+  // Valise : un boîtier d'un autre modèle avec diag 4 / 001 (Kadjar CMF1) n'est plus pris pour un T4
+  const tk = new TransportDemo(); await tk.ouvrir();
+  const h0 = tk.habitacle.bind(tk); tk.habitacle = c => c === '2180' ? multi20('8200FE1B22', 4, '001', '0001', '0000') : h0(c);
+  const vk = new Voiture(new Elm(tk, () => {})); await vk.connecter(() => {});
+  const Ak = new V.Actionneurs(vk, () => {}); er = null; try { await Ak.entrer(); } catch (e){ er = e; }
+  ok(er && /inconnu/.test(er.message), 'Valise : boîtier inconnu (diag 4, 001, 0001) refusé, aucune commande');
+  if (Ak.timer) await Ak.sortir();
+  const ck = new Codage(vk, optionsPour('Renault'), 'x', { demo: true });
+  ok(!(await ck.lireTout(() => {})).some(o => o.calc === 'uch'), 'Options : aucun réglage de boîtier habitacle sur ce boîtier inconnu');
+}
+function multi20(ref, diag, f, logiciel, version){
+  const h = '6180' + ref + diag.toString(16).padStart(2, '0') + [...f].map(c => c.charCodeAt(0).toString(16)).join('') + '0102030405' + logiciel + version;
+  const n = h.length / 2, l = [n.toString(16).toUpperCase().padStart(3, '0'), '0:' + h.slice(0, 12)];
+  for (let i = 12, k = 1; i < h.length; i += 14, k++) l.push(k.toString(16).toUpperCase() + ':' + h.slice(i, i + 14).padEnd(14, '0'));
+  return l.join('\r').toUpperCase();
+}

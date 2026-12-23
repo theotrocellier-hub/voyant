@@ -8,7 +8,7 @@
 
 import { decouper, pause } from './obd.js';
 import { cibles, decoder, confirmer, famille, NOTES, demanderDefautsUds } from './calculateurs.js';
-import { identRenault, T4_FOURNISSEURS, T4_VERIFIES, NRC } from './options.js';
+import { identRenault, T4_FOURNISSEURS, estT4, estBcm95, NRC } from './options.js';
 import { LigneK, ligneKPossible } from './kline.js';
 
 const hex2 = n => n.toString(16).toUpperCase().padStart(2, '0');
@@ -286,6 +286,25 @@ const T4_ETATS = [
     ['212A', 3, 0, 'Embrayage enfoncé à fond'], ['212A', 3, 1, 'Embrayage enfoncé (début)'], ['214B', 3, 1, 'Marche arrière']]],
 ];
 const T4_ETATS_REQ = ['2121', '2125', '211D', '215A', '214A', '2114', '212C', '212A', '214B', '212B', '2111', '210C', '2174'];
+
+// États en direct du boîtier BCM95 (Mégane 3, Scénic 3), lecture seule. Positions DDT (octet, décalage depuis le poids fort),
+// identiques dans les 17 définitions Renault BCM95_SW6 à BCM95_SW25 et BCMX95 (comparées le 2026-12-23).
+const BCM95_ETATS = [
+  ['Portes', [['2161', 3, 0, 'Porte conducteur ouverte'], ['2161', 3, 1, 'Porte passager ouverte'], ['2161', 3, 2, 'Porte arrière gauche ouverte'],
+    ['2161', 3, 3, 'Porte arrière droite ouverte'], ['2161', 3, 5, 'Hayon ouvert'], ['2161', 4, 2, 'Bouton de verrouillage'],
+    ['2161', 4, 5, 'Sécurité enfants arrière gauche'], ['2161', 4, 6, 'Sécurité enfants arrière droite'], ['2161', 6, 3, 'Témoin de verrouillage']]],
+  ['Éclairage', [['215F', 3, 1, 'Commodo : position'], ['215F', 3, 2, 'Commodo : croisement'], ['215F', 3, 3, 'Commodo : feux automatiques'],
+    ['215F', 3, 4, 'Commodo : route'], ['215F', 3, 5, 'Commodo : appel de phares'], ['215F', 3, 6, 'Commodo : antibrouillard avant'],
+    ['215F', 3, 7, 'Commodo : antibrouillard arrière'], ['215F', 5, 0, 'Commodo : clignotant gauche'], ['215F', 4, 7, 'Commodo : clignotant droit'],
+    ['2162', 3, 1, 'Bouton des warnings'], ['2162', 3, 2, 'Clignotant gauche allumé'], ['2162', 3, 3, 'Clignotant droit allumé'], ['216B', 3, 0, 'Plafonnier allumé']]],
+  ['Essuyage', [['215F', 4, 1, 'Commodo : essuie-glace intermittent'], ['215F', 4, 2, 'Commodo : essuie-glace lent'], ['215F', 4, 3, 'Commodo : essuie-glace rapide'],
+    ['215F', 4, 6, 'Commodo : essuie-glace arrière'], ['2163', 3, 0, 'Lave-glace avant'], ['2164', 3, 0, 'Lave-glace arrière'],
+    ['2164', 3, 1, 'Essuie-glace arrière en marche'], ['2164', 3, 4, 'Pluie détectée']]],
+  ['Conduite', [['2167', 3, 5, 'Pédale de frein (feux stop)'], ['2167', 3, 4, 'Pédale de frein (contact 2)'], ['2167', 3, 1, 'Embrayage enfoncé à fond'],
+    ['2167', 3, 2, 'Embrayage enfoncé (début)'], ['2167', 3, 0, 'Bouton de démarrage']]],
+];
+// 22 80 00 : tension × 0,078 V ; 22 80 02 : température extérieure − 40 °C ; 21 65 : vitesse sur 2 octets ÷ 100 (km/h)
+const BCM95_ETATS_REQ = ['2161', '215F', '2162', '216B', '2163', '2164', '2167', '228000', '228002', '2165'];
 const bit = (b, octet, dec) => b && b.length >= octet ? (b[octet - 1] & (0x80 >> dec) ? 1 : 0) : null;
 
 // Animations lumineuses sur le boîtier T4 (reprises d'iCar Pro) : clignotants, feux stop, plafonnier, témoins, verrouillage.
@@ -324,9 +343,14 @@ export class Actionneurs {
     const id = (await this.demander('2180', 3000))?.ok, t4 = id ? identRenault(id) : null;
     let info;
     if (t4){
-      if (!T4_FOURNISSEURS[t4.fournisseur] || t4.diag < 4 || t4.diag > 13) throw new Error('Ce boîtier habitacle n\'est pas un « T4 » (Clio 4, Captur 1, Dacia 2012-2020) : par sécurité, aucune commande ne sera envoyée.');
-      info = { famille: 'T4', verifie: T4_VERIFIES.includes(`${t4.diag}/${t4.fournisseur}/${t4.logiciel}`), commandes: T4,
+      // version exacte exigée : un boîtier d'un autre modèle (Mégane 3, Laguna 3, Kadjar…) a parfois le même fournisseur et la même
+      // version diag qu'un T4, mais ses numéros de commande désignent d'autres sorties
+      if (estT4(t4)) info = { famille: 'T4', verifie: true, commandes: T4,
         lignes: [['Boîtier', 'T4 ' + T4_FOURNISSEURS[t4.fournisseur]], ['Référence Renault', t4.ref], ['Version diag', String(t4.diag)], ['Logiciel', t4.logiciel]] };
+      // Mégane 3 / Scénic 3 : états en direct seulement, aucune commande (recettes d'actionneurs non vérifiées pour ce boîtier)
+      else if (estBcm95(t4)) info = { famille: 'BCM95', verifie: true, commandes: [],
+        lignes: [['Boîtier', 'BCM95 (Mégane 3, Scénic 3)'], ['Référence Renault', t4.ref], ['Version diag', String(t4.diag)], ['Logiciel', t4.logiciel + ' version ' + t4.version]] };
+      else throw new Error(`Boîtier habitacle inconnu (diag ${t4.diag}, fournisseur ${t4.fournisseur}, logiciel ${t4.logiciel}) : par sécurité, aucune commande ne sera envoyée.`);
     } else {
       const rd = async did => { const x = await this.demander('22' + did, 3000); return x?.ok && x.ok.length > 3 ? x.ok.slice(3) : null; };
       const dv = await rd('F1A0');
@@ -342,12 +366,13 @@ export class Actionneurs {
     this.timer = setInterval(async () => {
       if (this.occupe) return;
       for (const [k, o] of this.on) if (Date.now() - o.t0 > (o.c.max || 15000)){ await this.arreter(k); this.surArret?.(o.c); }
-      if (++tick % 2 === 0 && !this.occupe){ this.occupe = true; await this.v.elm.envoyer(this.famille === 'T4' ? '3E01' : '3E00', 1500).catch(() => {}); this.occupe = false; }
+      if (++tick % 2 === 0 && !this.occupe){ this.occupe = true; await this.v.elm.envoyer(this.famille === 'C1A' ? '3E00' : '3E01', 1500).catch(() => {}); this.occupe = false; }
     }, 1000);
     return info;
   }
   // lance une commande ; renvoie 'marche' (maintenue), 'fait' (impulsion) ; lève une erreur si refusée
   async lancer(c){
+    if (this.famille !== 'T4' && this.famille !== 'C1A') throw new Error('Pas de commande pour ce boîtier : rien n\'a été envoyé.');
     this.occupe = true;
     try {
       if (this.on.has(c.cle)) await this.arreter(c.cle);
@@ -381,15 +406,25 @@ export class Actionneurs {
 
   // états en direct (T4) → { groupes: [[nom, [[libellé, 0|1]]]], valeurs: [[libellé, texte]] } ou null
   async etats(){
-    if (this.famille !== 'T4') return null;
-    const r = {};
-    for (const q of T4_ETATS_REQ){
+    const def = { T4: [T4_ETATS, T4_ETATS_REQ], BCM95: [BCM95_ETATS, BCM95_ETATS_REQ] }[this.famille];
+    if (!def) return null;
+    const [ETATS, REQ] = def, r = {};
+    for (const q of REQ){
       if (!this.famille) return null;
       const x = await this.demander(q, 1500).catch(() => null);
-      if (x?.ok && x.ok[1] === parseInt(q.slice(2), 16)) r[q] = x.ok;
+      const id = q.slice(2); // la réponse doit porter le même numéro (1 octet en 21 xx, 2 en 22 xxxx)
+      if (x?.ok && Array.from(x.ok.slice(1, 1 + id.length / 2), hex2).join('') === id) r[q] = x.ok;
     }
-    const groupes = T4_ETATS.map(([g, l]) => [g, l.filter(([q]) => r[q]).map(([q, o, d, n]) => [n, bit(r[q], o, d)]).filter(([, v]) => v != null)]).filter(([, l]) => l.length);
+    const groupes = ETATS.map(([g, l]) => [g, l.filter(([q]) => r[q]).map(([q, o, d, n]) => [n, bit(r[q], o, d)]).filter(([, v]) => v != null)]).filter(([, l]) => l.length);
     const u16 = (b, i) => b && b.length >= i + 1 ? b[i - 1] * 256 + b[i] : null, valeurs = [];
+    const nb = (x, d = 1) => x.toLocaleString('fr-FR', { maximumFractionDigits: d });
+    if (this.famille === 'BCM95'){
+      const bt = r['228000'], te = r['228002'], vi = u16(r['2165'], 3);
+      if (bt?.length >= 4 && bt[3] < 0xFF) valeurs.push(['Tension batterie (vue par le boîtier)', nb(bt[3] * 0.078) + ' V']);
+      if (te?.length >= 4 && te[3] < 0xFF) valeurs.push(['Température extérieure', (te[3] - 40) + ' °C']);
+      if (vi != null && vi < 0xFFFF) valeurs.push(['Vitesse (vue par le boîtier)', nb(vi / 100, 0) + ' km/h']);
+      return Object.keys(r).length ? { groupes, valeurs } : null;
+    }
     const bat = u16(r['210C'], 3);
     if (bat != null) valeurs.push(['Tension batterie (vue par le boîtier)', (bat / 100).toLocaleString('fr-FR', { maximumFractionDigits: 1 }) + ' V']);
     const p = r['2174'];
@@ -440,7 +475,7 @@ export class Actionneurs {
     clearInterval(this.timer); this.timer = null;
     try {
       await this.toutArreter();
-      if (this.famille) await this.demander(this.famille === 'T4' ? '1081' : '1001', 1500).catch(() => {});
+      if (this.famille) await this.demander(this.famille === 'C1A' ? '1001' : '1081', 1500).catch(() => {});
     } finally { this.famille = null; await this.v.retablir(); }
   }
 }
@@ -596,21 +631,22 @@ export function monterValise({ etat, occuper, feuille, toast, fiche, journal }){
     if (actionneursPossibles(marque, c)){
       const A = ui.actInfo;
       parts.push(`<section class="carte"><h2>Tests d'actionneurs</h2>
-        ${!A ? `<p class="note">Commande les feux, les portes, les vitres et les essuie-glaces depuis le téléphone pour vérifier qu'ils marchent. Le boîtier est identifié d'abord : si ce n'est pas le bon, rien n'est envoyé.</p>
+        ${!A ? `<p class="note">Commande les feux, les portes, les vitres et les essuie-glaces depuis le téléphone pour vérifier qu'ils marchent. Le boîtier est identifié d'abord : si ce n'est pas le bon, rien n'est envoyé. Mégane 3 et Scénic 3 : états en direct seulement.</p>
           <button class="bouton principal large" type="button" data-v="act-entrer"${occ ? ' disabled' : ''}>Se connecter au boîtier habitacle</button>`
         : `<dl class="dl-voiture">${A.lignes.map(([k, v]) => `<dt>${esc(k)}</dt><dd class="mono">${esc(v)}</dd>`).join('')}</dl>
           ${A.verifie ? '' : '<p class="avert-ligne">Version de boîtier non vérifiée : les commandes devraient marcher, sans garantie.</p>'}
-          <p class="note">Commandes maintenues : appuie à nouveau pour arrêter (arrêt automatique sinon).</p>
+          ${A.commandes.length ? `<p class="note">Commandes maintenues : appuie à nouveau pour arrêter (arrêt automatique sinon).</p>
           ${[...new Set(A.commandes.map(x => x.g))].map(g => `<h3 class="sous-titre">${esc(g)}</h3><div class="actions-test">${A.commandes.filter(x => x.g === g).map(x =>
-            `<button type="button" class="bouton petit${ui.actOn.has(x.k) ? ' en-marche' : ''}" data-v="act" data-k="${x.k}" aria-pressed="${ui.actOn.has(x.k)}"${ui.anim ? ' disabled' : ''}>${esc(x.n)}</button>`).join('')}</div>`).join('')}
+            `<button type="button" class="bouton petit${ui.actOn.has(x.k) ? ' en-marche' : ''}" data-v="act" data-k="${x.k}" aria-pressed="${ui.actOn.has(x.k)}"${ui.anim ? ' disabled' : ''}>${esc(x.n)}</button>`).join('')}</div>`).join('')}`
+          : '<p class="note">Sur ce boîtier, Voyant lit seulement ce qu\'il voit : aucune commande n\'est envoyée. Ses réglages sont dans l\'onglet Options.</p>'}
           <p class="note" role="status" aria-live="polite">${esc(ui.actMsg || '')}</p>
-          <div class="boutons"><button class="bouton danger" type="button" data-v="act-stop">Tout arrêter</button><button class="bouton" type="button" data-v="act-sortir">Terminer</button></div>
-          ${A.famille === 'T4' ? `<h3 class="sous-titre">États en direct</h3>
+          <div class="boutons">${A.commandes.length ? '<button class="bouton danger" type="button" data-v="act-stop">Tout arrêter</button>' : ''}<button class="bouton" type="button" data-v="act-sortir">Terminer</button></div>
+          ${A.famille === 'T4' || A.famille === 'BCM95' ? `<h3 class="sous-titre">États en direct</h3>
           <p class="note">Ce que voit le boîtier : portes, commodos, pédales… Ouvre une porte ou actionne un commodo, la pastille s'allume.</p>
           <button class="bouton petit" type="button" data-v="etats" aria-pressed="${!!ui.etatsOn}">${ui.etatsOn ? 'Arrêter le direct' : 'Suivre en direct'}</button>
           ${ui.etats ? ui.etats.groupes.map(([g, l]) => `<p class="etats-titre">${esc(g)}</p><div class="pastilles">${l.map(([n, v]) => `<span class="pastille${v ? ' on' : ''}">${esc(n)}</span>`).join('')}</div>`).join('')
-            + (ui.etats.valeurs.length ? `<dl class="valeurs">${ui.etats.valeurs.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>` : '') : ''}
-          <h3 class="sous-titre">Animations lumineuses</h3>
+            + (ui.etats.valeurs.length ? `<dl class="valeurs">${ui.etats.valeurs.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>` : '') : ''}` : ''}
+          ${A.famille === 'T4' ? `<h3 class="sous-titre">Animations lumineuses</h3>
           <p class="note">Clignotants, feux stop, plafonnier et témoins en rythme. Tout s'éteint à la fin.</p>
           <div class="actions-test">${ANIMATIONS.map((x, i) => `<button type="button" class="bouton petit${ui.anim === x.n ? ' en-marche' : ''}" data-v="anim" data-i="${i}" title="${esc(x.d)}"${ui.anim && ui.anim !== x.n ? ' disabled' : ''}>${esc(x.n)}</button>`).join('')}</div>
           ${ui.anim ? '<button class="bouton danger large" type="button" data-v="anim-stop">Arrêter l\'animation</button>' : ''}` : ''}`}</section>`);
@@ -729,7 +765,7 @@ export function monterValise({ etat, occuper, feuille, toast, fiche, journal }){
         if (!ok){ ui.actInfo = null; await act.sortir(); return; }
       }
       act.surArret = x => { ui.actOn.delete(x.k); ui.actMsg = `${x.n} : arrêt automatique.`; afficher(); };
-      ui.act = act; ui.actMsg = 'Prêt. Touche un équipement pour le tester.';
+      ui.act = act; ui.actMsg = ui.actInfo.commandes.length ? 'Prêt. Touche un équipement pour le tester.' : 'Prêt. Touche « Suivre en direct ».';
     });
     if (a === 'act' && ui.act && !ui.anim){
       const x = ui.actInfo.commandes.find(y => y.k === b.dataset.k);

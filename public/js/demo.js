@@ -21,10 +21,13 @@ const multi = h => {
 };
 
 export class TransportDemo {
-  constructor({ uds = false, contactCoupe = false, kadjar = false } = {}){
+  constructor({ uds = false, contactCoupe = false, kadjar = false, scenic = false } = {}){
+    // scenic : Scénic 3 diesel (boîtier habitacle BCM95 en KWP, logiciel 140E version 2400 ; Stop & Start dans l'UPC 74D, diag 54 / 414 / C170 ;
+    // tableau de bord J95, qui n'a pas les réglages du compteur de la Clio 4)
+    this.scenic = scenic; this.vin = scenic ? 'VF1JZ1R0H45123456' : VIN;
     // kadjar : Kadjar essence (boîtier habitacle UDS sans recettes T4, moteur sans 29F5, Stop & Start dans l'USM 74D, version diag 1 / 414 / DB40)
     this.uds = uds; this.contactCoupe = contactCoupe; this.kadjar = kadjar; this.usm = 0x00; this.dtcUds = [[0x03, 0x01, 0x00, 0x8B], [0x01, 0x71, 0x00, 0x04]]; // P0301 confirmé + voyant, P0171 en attente
-    this.onData = () => {}; this.onClose = () => {}; this.nom = 'Démo (Clio 4 simulée)';
+    this.onData = () => {}; this.onClose = () => {}; this.nom = scenic ? 'Démo (Scénic 3 simulé)' : 'Démo (Clio 4 simulée)';
     this.debut = Date.now(); this.entete = '7DF'; this.session = {};
     this.v = {
       memorises: ['P0301', 'P0420'], attente: ['P0171'], permanents: ['P0301'],
@@ -35,6 +38,12 @@ export class TransportDemo {
     // enregistrements de réglages (même disposition que les vrais calculateurs)
     this.uch = { '00AD': 0x00, '1B': 0x80, '39': 0x10, '5E': 0x00, '5B': 0x80 }; // Stop & Start actif, vitres oui, bip oui, essuie non, warnings oui
     this.clu = { '0121': 0x01, '011B': 0x00, '0134': 0x00, '0140': 0x02 };
+    // Scénic 3 : groupes de configuration du BCM95 (à partir de l'octet 3 de la réponse) et réglage Stop & Start de l'UPC
+    // 21 0B : reverrouillage 2 min ; 21 0A : antibrouillards, feux auto, accompagnement NON ; 21 09 : warnings au freinage OUI ;
+    // 21 07 : essuie-glace, balayage anti-gouttes OUI. Toute autre écriture est refusée et notée (essais : rien d'autre ne doit partir).
+    this.b95 = { '0B': [0x02, 0x00, 0x04, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x14], '0A': [0x18, 0x02, 0x80], '09': [0x81, 0xC0],
+      '07': [0xB0, 0x0A, 0x05, 0x31, 0x12, 0x0A, 0x05, 0x37, 0x37, 0x1E, 0x14] };
+    this.upc = 0x00; this.ecritures95 = [];
     // défauts des autres calculateurs : ABS (UDS, capteur de roue avant gauche), boîtier habitacle (KWP, mémorisé)
     this.dtcAbs = [[0x40, 0x35, 0x31, 0x09]];   // C0035, pas de signal, présent et confirmé
     this.dtcUch = [[0x92, 0x01, 0x00]];         // B1201, mémorisé
@@ -133,6 +142,9 @@ export class TransportDemo {
     if (this.contactCoupe && (this.entete === '7DF' || this.entete === '7E0')) return 'NO DATA'; // réseau actif, moteur endormi
     if (this.kadjar && (this.entete === '745' || this.entete === '743')) return this.sessionUds('k' + this.entete, c) || '7F' + c.slice(0, 2) + '11';
     if (this.kadjar && this.entete === '74D') return this.servitude(c);
+    if (this.scenic && this.entete === '745') return this.habitacle95(c);
+    if (this.scenic && this.entete === '74D') return this.upc95(c);
+    if (this.scenic && this.entete === '743') return this.compteur95(c);
     if (this.entete === '745') return this.habitacle(c);
     if (this.entete === '743') return this.compteur(c);
     if (this.entete === '7E0' && /^(10|14|19|22|2E|3E)/.test(c)) return this.moteurUds(c);
@@ -165,7 +177,7 @@ export class TransportDemo {
       v.memorises = []; v.attente = []; v.incomplets = 0x65; v.kmEfface = 0; v.kmVoyant = 0; v.figee = false; v.rates = [0, 0, 0, 0]; v.ratesTrajet = [0, 0, 0, 0];
       return '44';
     }
-    if (c === '0902') return multi('490201' + ascii(VIN));
+    if (c === '0902') return multi('490201' + ascii(this.vin));
     if (/^02[0-9A-F]{2}00$/.test(c)){
       if (!v.figee) return 'NO DATA';
       const pid = parseInt(c.slice(2, 4), 16);
@@ -185,7 +197,7 @@ export class TransportDemo {
 
   // ABS / ESP (UDS)
   abs(c){
-    if (c === '22F190') return multi('62F190' + ascii(VIN));
+    if (c === '22F190') return multi('62F190' + ascii(this.vin));
     if (/^1902(FF|AF)$/.test(c)) return multi('5902FF' + this.dtcAbs.map(d => d.map(o => hex(o)).join('')).join(''));
     if (c === '14FFFFFF'){ // le capteur est vraiment abîmé : le défaut revient quelques secondes après l'effacement
       const avant = this.dtcAbs; this.dtcAbs = [];
@@ -197,7 +209,7 @@ export class TransportDemo {
 
   // boîtier habitacle T4 (Visteon, diag 12, logiciel 0016)
   habitacle(c){
-    if (c === '2181') return multi('6181' + ascii(VIN) + 'A1B2'); // KWP Renault : VIN + CRC
+    if (c === '2181') return multi('6181' + ascii(this.vin) + 'A1B2'); // KWP Renault : VIN + CRC
     if (/^1902(FF|AF)$/.test(c)) return '7F1911';
     if (c === '1802FF00') return '7F1811';
     if (c === '17FF00') return multi('57' + hex(this.dtcUch.length) + this.dtcUch.map(d => d.map(o => hex(o)).join('')).join(''));
@@ -222,6 +234,52 @@ export class TransportDemo {
       return '7B' + ecr[1];
     }
     return '7F' + c.slice(0, 2) + '12';
+  }
+
+  // boîtier habitacle BCM95 d'un Scénic 3 (Continental, diag 4, fournisseur 001, logiciel 140E, version 2400), protocole KWP
+  habitacle95(c){
+    if (c === '2181') return multi('6181' + ascii(this.vin) + 'A1B2');
+    if (/^1902(FF|AF)$/.test(c)) return '7F1911';
+    if (c === '1802FF00') return '7F1811';
+    if (c === '17FF00') return multi('57' + hex(this.dtcUch.length) + this.dtcUch.map(d => d.map(o => hex(o)).join('')).join(''));
+    if (c === '14FF00'){ this.dtcUch = []; return '54FF00'; }
+    const s = this.sessionUds('uch', c); if (s) return s;
+    if (!this.session.uch) return '7F' + c.slice(0, 2) + '7F';
+    if (c === '2180') return multi('6180' + '8200FE1B22' + hex(4) + ascii('001') + '0A0B0C0D0E' + '140E' + '2400');
+    const g = c.match(/^21(0B|0A|09|07)$/);
+    if (g) return multi('61' + g[1] + this.b95[g[1]].map(x => hex(x)).join(''));
+    const w = c.match(/^3B(15|3A|1B|50)([0-9A-F]{2})$/);
+    if (w){
+      const v = parseInt(w[2], 16), b = this.b95;
+      if (w[1] === '15') b['0B'][0] = v;
+      else { const [k, m] = { '3A': ['0A', 0x01], '1B': ['09', 0x80], '50': ['07', 0x20] }[w[1]]; b[k][0] = v & 1 ? b[k][0] | m : b[k][0] & ~m; }
+      this.ecritures95.push(c); return '7B' + w[1];
+    }
+    if (/^(3B|30|2E|2F|31)/.test(c)){ this.ecritures95.push(c); return '7F' + c.slice(0, 2) + '12'; }
+    // états en direct : porte conducteur ouverte, feux de position, clignotant gauche, 12,4 V, 8 °C, à l'arrêt
+    const ET = { '2161': '80000000' + '00'.repeat(20), '215F': '400080', '2162': '20', '216B': '00', '2163': '00', '2164': '00', '2167': '00'.repeat(11),
+      '228000': hex(159), '228002': hex(48), '2165': '0000010A0A00' };
+    if (ET[c]) return multi((c.startsWith('22') ? '62' : '61') + c.slice(2) + ET[c]);
+    return '7F' + c.slice(0, 2) + '12';
+  }
+  // boîtier de servitude UPC d'un Scénic 3 : Stop & Start interdit = bit 0x01 de 0752
+  upc95(c){
+    const s = this.sessionUds('upc', c); if (s) return s;
+    if (!this.session.upc) return '7F' + c.slice(0, 2) + '7F';
+    if (c === '2180') return multi('6180' + '8201234568' + hex(54) + ascii('414') + '0102030405' + 'C170' + '2420');
+    if (c === '220752') return '620752' + hex(this.upc);
+    const w = c.match(/^2E0752([0-9A-F]{2})$/); if (w){ this.upc = parseInt(w[1], 16); return '6E0752'; }
+    return '7F' + c.slice(0, 2) + '31';
+  }
+  // tableau de bord J95 du Scénic 3 (fournisseur 020) : ce n'est pas celui de la Clio 4, Voyant ne doit rien y écrire
+  compteur95(c){
+    if (/^1902(FF|AF)$/.test(c)) return '7F1911';
+    if (c === '17FF00') return '5700';
+    const s = this.sessionUds('clu', c); if (s) return s;
+    if (!this.session.clu) return '7F' + c.slice(0, 2) + '7F';
+    if (c === '2180') return multi('6180' + '8200A41B08' + hex(36) + ascii('020') + '0A0B0C0D0E' + '0603' + '0603');
+    if (/^(2E|30|3B)/.test(c)){ this.ecritures95.push('743:' + c); return '7F' + c.slice(0, 2) + '12'; }
+    return '7F' + c.slice(0, 2) + '11';
   }
 
   // compteur (GK5, diag 16, logiciel 0062)
@@ -254,7 +312,7 @@ export class TransportDemo {
     if (this.uds){
       if (/^1902(FF|AF)$/.test(c)) return multi('5902FF' + this.dtcUds.map(d => d.map(o => hex(o)).join('')).join(''));
       if (c === '14FFFFFF'){ this.dtcUds = []; return '54'; }
-      if (c === '22F190') return multi('62F190' + ascii(VIN));
+      if (c === '22F190') return multi('62F190' + ascii(this.vin));
     }
     const s = this.sessionUds('moteur', c); if (s) return s;
     return '7F' + c.slice(0, 2) + '31';
@@ -263,7 +321,7 @@ export class TransportDemo {
   // voiture « OBD sur UDS » : plus de service 01, les mêmes valeurs par 22 F4xx ; pas de 22 F401 (état par les défauts)
   obdUds(c){
     if (/^0[1-9A]/.test(c)) return c === '0100' ? 'SEARCHING...\rUNABLE TO CONNECT' : 'NO DATA';
-    if (c === '22F802') return multi('62F802' + ascii(VIN));
+    if (c === '22F802') return multi('62F802' + ascii(this.vin));
     const m = c.match(/^22F4([0-9A-F]{2})$/);
     if (!m) return 'NO DATA';
     const pid = parseInt(m[1], 16);

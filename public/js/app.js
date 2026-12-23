@@ -23,7 +23,7 @@ const fmtV = v => v == null ? '–' : nf(v, 1) + ' V';
 const dateCourte = t => new Date(t).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const dateLongue = t => new Date(t).toLocaleString('fr-FR', { dateStyle: 'long', timeStyle: 'short' });
 const appliIphone = () => window.__obdApp === 'ios';
-const VERSION = 'voyant-v18'; // même nom que le cache de sw.js (vérifié par les tests)
+const VERSION = 'voyant-v19'; // même nom que le cache de sw.js (vérifié par les tests)
 const k24 = v => v > 18 ? 2 : 1; // camions, cars et gros utilitaires : circuit 24 V
 
 const CLE_JOURNAL = 'voyant:journal', MAX_JOURNAL = 4000; // avant S : chargerJournal() s'en sert
@@ -177,7 +177,7 @@ async function connecter(demo, appareil = null, profond = false){
   msg.textContent = ''; msg.className = 'message'; $('btnProfond').hidden = true;
   for (const b of ['btnConnecter', 'btnDemo', 'btnReconnecter']) $(b).disabled = true;
   etat('Connexion…', 'travail');
-  const t = demo ? (demo === 'camion' ? new TransportDemoCamion() : new TransportDemo()) : new TransportBle(appareil);
+  const t = demo ? (demo === 'camion' ? new TransportDemoCamion() : new TransportDemo({ scenic: demo === 'scenic' })) : new TransportBle(appareil);
   try {
     if (appareil) msg.textContent = `Recherche de « ${appareil.name || 'ton boîtier'} »…`;
     await t.ouvrir();
@@ -1536,6 +1536,7 @@ const valise = monterValise({
 $('btnConnecter').addEventListener('click', () => connecter(false));
 $('btnDemo').addEventListener('click', () => connecter(true));
 $('btnDemoCamion').addEventListener('click', () => connecter('camion'));
+$('btnDemoScenic').addEventListener('click', () => connecter('scenic'));
 $('btnLancer').addEventListener('click', () => lancer());
 $('btnOccasion').addEventListener('click', controleAchat);
 $('btnEssai').addEventListener('click', essai);
