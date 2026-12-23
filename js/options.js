@@ -25,11 +25,24 @@ export const T4_VERIFIES = ['4/001/1419', '4/001/1420', '5/001/1419', '5/001/142
 // Compteur X98 / X87 / X82 (Clio 4, Captur, Twingo 3, Dacia) : fournisseur GK5 ou ANC, logiciel 0062
 const COMPTEUR_DIAGS = [4, 8, 12, 16, 20, 24, 28, 32, 34];
 
-// identification Renault « 21 80 » : référence, version diag, fournisseur, matériel, logiciel
+// identification Renault « 21 80 » : référence, version diag, fournisseur, matériel, logiciel, version du logiciel
+// (mêmes positions que DDT4All : diag = octet 8, fournisseur 9 à 11, logiciel 17 et 18, version 19 et 20)
 export function identRenault(b){
   if (!b || b.length < 20) return null;
-  return { ref: hexs(b.slice(2, 7)), diag: b[7], fournisseur: asc(b.slice(8, 11)), materiel: hexs(b.slice(11, 16)), logiciel: hexs(b.slice(16, 18)) };
+  return { ref: hexs(b.slice(2, 7)), diag: b[7], fournisseur: asc(b.slice(8, 11)), materiel: hexs(b.slice(11, 16)), logiciel: hexs(b.slice(16, 18)), version: hexs(b.slice(18, 20)) };
 }
+
+// Boîtier habitacle « BCM95 » des Mégane 3, Scénic 3 et Grand Scénic 3, Fluence (2008-2016) : Continental, diag 4, fournisseur 001,
+// logiciel 140E, puis la version (SW6 à SW25). Liste et positions reprises des 17 définitions Renault (base DDT, fichiers BCM95_SW6
+// à BCM95_SW25 et BCMX95), comparées une à une le 2026-12-23 : les réglages et les états proposés sont au même endroit dans toutes.
+// Attention : un BCM95 a aussi diag 4 et fournisseur 001, comme un T4 ; seuls le logiciel et la version les séparent.
+export const BCM95_VERSIONS = ['0403', '0404', '0405', '0410', '0420', '0430', '0500', '0510', '0610', '0700', '0710', '0720', '0800', '0900', '0910',
+  '0990', '0A00', '0A10', '0B10', '1000', '1200', '1400', '1500', '1600', '1700', '1710', '1810', '1900', '1910', '1920', '2000', '2010', '2200',
+  '2300', '2302', '2400', '2500'];
+export const estBcm95 = id => !!id && id.diag === 4 && id.fournisseur === '001' && id.logiciel === '140E' && BCM95_VERSIONS.includes(id.version);
+// Un boîtier T4 n'est reconnu que si sa version est dans la liste : avant, « fournisseur 001 ou 021 et diag 4 à 13 » laissait passer
+// les boîtiers d'autres modèles (Mégane 3, Scénic 3, Laguna 3, Kadjar, Twingo 2…), dont les réglages ne sont pas au même endroit.
+export const estT4 = id => !!id && T4_VERIFIES.includes(`${id.diag}/${id.fournisseur}/${id.logiciel}`);
 
 // Boîtier de servitude 74D / 76D : réglage « interdire le Stop & Start », d'après la base Renault (DDT) analysée par OBD iCar Pro
 // le 2026-12-11. Un boîtier n'est touché que si sa version (diag / fournisseur / logiciel) est dans la liste.
@@ -91,12 +104,16 @@ const servitude = (liste, nom) => ({
 const CALCULATEURS = {
   uch: {
     nom: 'Boîtier habitacle', tx: '745', rx: '765', sessions: ['10C0', '1003'],
+    // deux familles : T4 (Clio 4, Captur 1, Twingo 3, Dacia) et BCM95 (Mégane 3, Scénic 3) ; chaque option dit la sienne
     async reconnaitre(c){
       const id = identRenault(await c.positif('2180', 3000));
       if (!id) return { ok: false, raison: 'identification illisible' };
-      if (!T4_FOURNISSEURS[id.fournisseur] || id.diag < 4 || id.diag > 13) return { ok: false, raison: 'ce n\'est pas un boîtier T4 (Clio 4, Captur 1, Dacia)' };
-      return { ok: true, id, verifie: T4_VERIFIES.includes(`${id.diag}/${id.fournisseur}/${id.logiciel}`),
+      if (estT4(id)) return { ok: true, id: { ...id, famille: 'T4' }, verifie: true,
         texte: `Boîtier T4 ${T4_FOURNISSEURS[id.fournisseur]}, diag ${id.diag}, logiciel ${id.logiciel}` };
+      if (estBcm95(id)) return { ok: true, id: { ...id, famille: 'BCM95' }, verifie: true,
+        texte: `Boîtier BCM95 (Mégane 3, Scénic 3), logiciel ${id.logiciel}, version ${id.version}` };
+      return { ok: false, raison: `version inconnue (diag ${id.diag}, fournisseur ${id.fournisseur}, logiciel ${id.logiciel}, version ${id.version}) : `
+        + 'ni un boîtier T4 (Clio 4, Captur 1, Twingo 3, Dacia 2012-2020) ni un BCM95 (Mégane 3, Scénic 3)' };
     },
   },
   compteur: {
@@ -124,7 +141,7 @@ const CALCULATEURS = {
 // Pour un interrupteur, le choix 1 veut dire « activé ».
 const bit = masque => ({ get: b => b & masque ? 1 : 0 });
 const OPTIONS_RENAULT = [
-  { id: 'ss-uch', calc: 'uch', groupe: 'Moteur', nom: 'Stop & Start',
+  { id: 'ss-uch', calc: 'uch', famille: 'T4', groupe: 'Moteur', nom: 'Stop & Start',
     aide: 'Désactivé, le moteur ne se coupe plus aux arrêts : plus besoin d\'appuyer sur le bouton à chaque démarrage. Gardé même batterie débranchée.',
     lire: '2200AD', pos: 3, get: b => b & 0x80 ? 0 : 1, cmd: (v, b) => '2E00AD' + hex2(v ? b & 0x7F : b | 0x80), choix: ['Désactivé', 'Actif'], apres: 'Coupe le contact 1 minute puis redémarre.' },
   { id: 'ss-moteur', calc: 'moteur', groupe: 'Moteur', nom: 'Stop & Start', remplace: 'ss-uch',
@@ -140,15 +157,34 @@ const OPTIONS_RENAULT = [
   { id: 'ss-emm', calc: 'emm', groupe: 'Moteur', nom: 'Stop & Start', remplace: ['ss-uch', 'ss-moteur', 'ss-usm', 'ss-upc'],
     aide: 'Désactivé, le moteur ne se coupe plus aux arrêts. Gardé par le boîtier d\'énergie, même batterie débranchée.',
     lire: '216B', pos: 2, get: b => b & 0x40 ? 0 : 1, cmd: (v, b) => '3B6B' + hex2(v ? b & 0xBF : b | 0x40), choix: ['Désactivé', 'Actif'], apres: 'Coupe le contact 1 minute puis redémarre.' },
-  { id: 'vitres', calc: 'uch', groupe: 'Confort', nom: 'Vitres fermées au verrouillage', aide: 'En verrouillant avec la clé, les vitres remontent toutes seules.',
+  { id: 'vitres', calc: 'uch', famille: 'T4', groupe: 'Confort', nom: 'Vitres fermées au verrouillage', aide: 'En verrouillant avec la clé, les vitres remontent toutes seules.',
     lire: '211B', pos: 2, ...bit(0x80), cmd: v => '3B44' + (v ? '80' : '00'), choix: ['Non', 'Oui'], apres: 'Coupe le contact 1 minute.' },
-  { id: 'bip', calc: 'uch', groupe: 'Confort', nom: 'Bip au verrouillage', aide: 'Un bip confirme le verrouillage par la clé.',
+  { id: 'bip', calc: 'uch', famille: 'T4', groupe: 'Confort', nom: 'Bip au verrouillage', aide: 'Un bip confirme le verrouillage par la clé.',
     lire: '2139', pos: 2, ...bit(0x10), cmd: v => '3B14' + (v ? '80' : '00'), choix: ['Non', 'Oui'], apres: 'Coupe le contact 1 minute.',
     absent: id => id && id.diag === 4 && id.logiciel === '1420' },
-  { id: 'essuie', calc: 'uch', groupe: 'Confort', nom: 'Essuie-glace arrière en marche arrière', aide: 'Si l\'essuie-glace avant fonctionne, l\'arrière balaie aussi quand tu recules.',
+  { id: 'essuie', calc: 'uch', famille: 'T4', groupe: 'Confort', nom: 'Essuie-glace arrière en marche arrière', aide: 'Si l\'essuie-glace avant fonctionne, l\'arrière balaie aussi quand tu recules.',
     lire: '215E', pos: 2, ...bit(0x80), cmd: v => '3B58' + (v ? '80' : '00'), choix: ['Non', 'Oui'], apres: 'Coupe le contact 1 minute.' },
-  { id: 'warnings', calc: 'uch', groupe: 'Sécurité', nom: 'Warnings au freinage d\'urgence', aide: 'Les feux de détresse s\'allument tout seuls lors d\'un freinage très fort.',
+  { id: 'warnings', calc: 'uch', famille: 'T4', groupe: 'Sécurité', nom: 'Warnings au freinage d\'urgence', aide: 'Les feux de détresse s\'allument tout seuls lors d\'un freinage très fort.',
     lire: '215B', pos: 2, ...bit(0x80), cmd: v => '3B2C' + (v ? '80' : '00'), choix: ['Non', 'Oui'], apres: 'Coupe le contact 1 minute.' },
+  // Boîtier BCM95 (Mégane 3, Scénic 3, Fluence), protocole KWP : on lit un groupe (21 xx), on écrit le réglage seul (3B yy + 1 octet).
+  // Chaque écriture choisie ne contient QUE ce réglage (vérifié dans les 17 définitions) : rien d'autre n'est touché.
+  // Positions DDT : octet 3 de la réponse = pos 2 ; bit compté depuis le poids fort (bit 7 = 0x01).
+  { id: 'relock-bcm95', calc: 'uch', famille: 'BCM95', groupe: 'Confort', nom: 'Reverrouillage automatique',
+    aide: 'Si tu déverrouilles et qu\'aucune porte n\'est ouverte, la voiture se reverrouille toute seule au bout de 2 minutes.',
+    // AUTO_RELOCK_TIMEOUT_CF : 21 0B octet 3 (minutes, 0 = jamais) ; écriture 3B 15
+    lire: '210B', pos: 2, get: b => b ? 1 : 0, cmd: v => '3B15' + (v ? '02' : '00'), choix: ['Désactivé', 'Activé'], apres: 'Coupe le contact 1 minute.' },
+  { id: 'accompagnement-bcm95', calc: 'uch', famille: 'BCM95', groupe: 'Confort', nom: 'Éclairage d\'accompagnement',
+    aide: 'Moteur coupé, tirer la manette des phares vers toi allume les feux de croisement un moment, pour éclairer ton chemin.',
+    // FOLLOW_ME_HOME_CF : 21 0A octet 3 bit 7 ; écriture 3B 3A
+    lire: '210A', pos: 2, ...bit(0x01), cmd: v => '3B3A' + (v ? '01' : '00'), choix: ['Non', 'Oui'], apres: 'Coupe le contact 1 minute.' },
+  { id: 'goutte-bcm95', calc: 'uch', famille: 'BCM95', groupe: 'Confort', nom: 'Balayage anti-gouttes',
+    aide: 'Quelques secondes après un lavage du pare-brise, l\'essuie-glace repasse une fois pour enlever les dernières gouttes.',
+    // FRONT_DROP_WIPE_CF : 21 07 octet 3 bit 2 ; écriture 3B 50
+    lire: '2107', pos: 2, ...bit(0x20), cmd: v => '3B50' + (v ? '01' : '00'), choix: ['Non', 'Oui'], apres: 'Coupe le contact 1 minute.' },
+  { id: 'warnings-bcm95', calc: 'uch', famille: 'BCM95', groupe: 'Sécurité', nom: 'Warnings au freinage d\'urgence',
+    aide: 'Les feux de détresse s\'allument tout seuls lors d\'un freinage très fort.',
+    // HAZARD_WITH_BRAKE_CF : 21 09 octet 3 bit 0 ; écriture 3B 1B
+    lire: '2109', pos: 2, ...bit(0x80), cmd: v => '3B1B' + (v ? '01' : '00'), choix: ['Non', 'Oui'], apres: 'Coupe le contact 1 minute.' },
   { id: 'heure', calc: 'compteur', groupe: 'Compteur', nom: 'Heure sur le compteur', aide: 'Affiche l\'heure sur l\'écran du compteur.',
     lire: '220121', pos: 3, get: b => b & 1, cmd: (v, b) => '2E0121' + hex2((b & 0xFE) | v), choix: ['Cachée', 'Affichée'], apres: 'Coupe le contact puis remets-le.' },
   { id: 'eco', calc: 'compteur', groupe: 'Compteur', nom: 'Indicateur d\'éco-conduite', aide: 'Montre si ta conduite est économique.',
@@ -164,7 +200,7 @@ const OPTIONS_RENAULT = [
 // ---------- marques prises en charge ----------
 export const MARQUES_OPTIONS = [
   { id: 'renault', nom: 'Renault / Dacia', marques: ['Renault', 'Dacia', 'Alpine'],
-    modeles: 'Clio 4 (dont RS), Captur 1, Twingo 3, Dacia de 2012 à 2020, et le Stop & Start des Kadjar, Mégane 3 et 4, Scénic 3 et 4, Talisman, Espace 5, Koleos 2, Laguna 3, Kangoo 2 et Master 3',
+    modeles: 'Clio 4 (dont RS), Captur 1, Twingo 3, Dacia de 2012 à 2020, le boîtier habitacle des Mégane 3, Scénic 3 et Grand Scénic 3, et le Stop & Start des Kadjar, Mégane 3 et 4, Scénic 3 et 4, Talisman, Espace 5, Koleos 2, Laguna 3, Kangoo 2 et Master 3',
     options: OPTIONS_RENAULT },
 ];
 // autres marques à moteur ou boîtier Renault : seulement le Stop & Start, et chaque calculateur doit être dans la liste de la base Renault
@@ -259,6 +295,7 @@ export class Codage {
         progres(CALCULATEURS[o.calc].nom, i / opts.length);
         if (o.remplace && trouve.some(t => [o.remplace].flat().includes(t.id))) continue; // un seul Stop & Start
         try { await this.entrer(o.calc); } catch (e){ if (!signales.has(o.calc)) this.journal('! ' + e.message); signales.add(o.calc); continue; }
+        if (o.famille && this.infos[o.calc].id?.famille !== o.famille) continue; // réglage d'une autre famille de boîtier : jamais lu
         if (o.absent?.(this.infos[o.calc].id)) continue;
         const b = await this.octet(o);
         if (b == null) continue;
@@ -292,6 +329,7 @@ export class Codage {
     await this.verifierConditions();
     try {
       await this.entrer(o.calc);
+      if (o.famille && this.infos[o.calc].id?.famille !== o.famille) throw new Error(`Ce réglage n'existe pas sur ce ${CALCULATEURS[o.calc].nom.toLowerCase()} : rien n'a été envoyé.`);
       const b = await this.octet(o);
       if (b == null) throw new Error('Réglage illisible : rien n\'a été modifié.');
       if (o.get(b) !== v){
